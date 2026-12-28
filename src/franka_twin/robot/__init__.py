@@ -1,5 +1,21 @@
 """Torque-mode `franky` robot interface, 1 kHz recorder, excitation, and runtime wrapper."""
 
+from franka_twin.robot.client import (
+    FrankaClient,
+    RobotSnapshot,
+    SessionState,
+    TorqueTrackingSession,
+)
+from franka_twin.robot.excite import (
+    ExcitationPlan,
+    build_chirp_torque_profile,
+    build_fourier_trajectory,
+    build_resting_torque_step_profile,
+    build_safe_step_profile,
+    quintic_blend,
+    validate_joint_trajectory,
+)
+from franka_twin.robot.recorder import TorqueRunRecorder
 from franka_twin.robot.safety import (
     ALLOWED_TORQUE_MOTIONS,
     LOOPBACK_HOSTS,
@@ -16,16 +32,28 @@ from franka_twin.robot.safety import (
 )
 
 __all__ = [
+    "TorqueTrackingSession",
+    "build_safe_step_profile",
+    "build_fourier_trajectory",
+    "build_chirp_torque_profile",
+    "validate_joint_trajectory",
     "ALLOWED_TORQUE_MOTIONS",
     "LOOPBACK_HOSTS",
+    "SessionState",
     "assert_loopback_host",
     "assert_load_readback_matches",
     "extract_active_errors",
     "affine_to_col_major_16",
     "col_major_16_to_matrix",
+    "ExcitationPlan",
+    "FrankaClient",
     "PayloadSpec",
+    "RobotSnapshot",
+    "TorqueRunRecorder",
     "assert_bare_desk_load",
     "assert_no_double_load",
+    "build_resting_torque_step_profile",
     "get_joint_limits",
     "get_kinematic_limits",
+    "quintic_blend",
 ]
