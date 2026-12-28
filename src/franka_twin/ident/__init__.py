@@ -16,6 +16,13 @@ from franka_twin.ident.friction import (
     fit_friction_suite,
     run_data_fingerprint,
 )
+from franka_twin.ident.joint_offset import (
+    JointFusionResult,
+    JointOffsetEstimate,
+    compare_joint_offset_modes,
+    identify_joint_offset_from_gravity,
+    identify_joint_offset_fusion,
+)
 from franka_twin.ident.latency import (
     ChirpLatencyResult,
     MomentumLatencyResult,
@@ -54,6 +61,8 @@ __all__ = [
     "FrictionModelName",
     "FrictionWindowDataset",
     "InertiaRegressorMetrics",
+    "JointFusionResult",
+    "JointOffsetEstimate",
     "MomentumLatencyResult",
     "PairedDwellPose",
     "PayloadIdentificationResult",
@@ -65,6 +74,7 @@ __all__ = [
     "build_inertia_wrist_trajectory",
     "cad_dm4310_d435i_inertia_prior",
     "compute_inertia_regressor_metrics",
+    "compare_joint_offset_modes",
     "detect_contaminated_samples",
     "detect_rest_and_breakaway",
     "estimate_chirp_frf_latency",
@@ -76,6 +86,8 @@ __all__ = [
     "fit_friction_model",
     "fit_friction_suite",
     "identify_dynamic_inertia",
+    "identify_joint_offset_from_gravity",
+    "identify_joint_offset_fusion",
     "identify_static_payload",
     "pair_bare_and_loaded_dwells",
     "project_physical_inertia",

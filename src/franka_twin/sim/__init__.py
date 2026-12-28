@@ -28,6 +28,7 @@ from franka_twin.sim.eval import (
     grouped_joint_summary,
 )
 from franka_twin.sim.experiment import run_m1_offline_experiment
+from franka_twin.sim.m3_experiment import run_m3_offline_experiment
 from franka_twin.sim.plant import (
     ActuatorPlant,
     PlantConfig,
@@ -87,5 +88,6 @@ __all__ = [
     "resolve_menagerie_xml",
     "rot_z",
     "run_m1_offline_experiment",
+    "run_m3_offline_experiment",
     "solve_friction_box_qp",
 ]
