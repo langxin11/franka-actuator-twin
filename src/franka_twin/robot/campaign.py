@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,9 +15,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from rich.console import Console
+from rich.panel import Panel
+from rich.text import Text
 
 from franka_twin.core.profile import RobotProfile
-from franka_twin.core.run import save_run
+from franka_twin.core.run import is_run_dir, load_run, save_run
+from franka_twin.core.term import print_joint_table
 from franka_twin.robot.client import (
     DeskLoadMode,
     FrankaClient,
@@ -38,6 +45,8 @@ from franka_twin.robot.safety import (
 
 if TYPE_CHECKING:
     from franka_twin.sim.dynamics import RigidBodyModel
+
+logger = logging.getLogger(__name__)
 
 CampaignStage = Literal["ready", "step", "dwells", "fourier", "wrist", "chirp"]
 ALL_CAMPAIGN_STAGES: tuple[CampaignStage, ...] = (
@@ -86,6 +95,7 @@ class CampaignConfig:
     step_period_s: float = 0.002
     command_lpf_cutoff_hz: float = 100.0
     overwrite: bool = False
+    resume: bool = False
 
     def __post_init__(self) -> None:
         if not self.stages:
@@ -149,18 +159,18 @@ def resolve_tool_geometry(profile: RobotProfile) -> tuple[tuple[float, float, fl
     )
 
 
-def default_interactive_confirm(summary: str) -> bool:
-    """Require an interactive TTY confirmation (`y`/`yes`) before every robot stage."""
+def default_interactive_confirm(summary: str, *, require_keyword: str | None = "RUN") -> bool:
+    """Request explicit approval before motion."""
     if not sys.stdin.isatty():
         raise RuntimeError(
             "Interactive confirmation requires a TTY stdin. "
             "Refusing to run hardware motion non-interactively."
         )
-    print("\n" + "=" * 72)
-    print(summary)
-    print("=" * 72)
-    answer = input("Proceed with this stage? [y/N]: ").strip().lower()
-    return answer in ("y", "yes")
+    style = "red" if require_keyword is not None else "cyan"
+    Console().print(Panel(Text(summary), border_style=style))
+    if require_keyword is not None:
+        return input(f"Type {require_keyword} to proceed (anything else skips): ") == require_keyword
+    return input("Proceed with this stage? [y/N]: ").strip().lower() in ("y", "yes", "run")
 
 
 def _check_prestage_robot(
@@ -365,10 +375,16 @@ def _ensure_at_ready(
     tool_box: tuple[float, float, float] | None,
     bare_flange: bool,
     *,
+    confirm_fn: Callable[[str], bool],
     tol_rad: float = 0.06,
-) -> RobotSnapshot:
+) -> RobotSnapshot | None:
     snap = _check_prestage_robot(client, config.profile.desk_load_mode)  # type: ignore[arg-type]
     if float(np.max(np.abs(snap.q - config.profile.ready_rad))) > tol_rad:
+        if not confirm_fn(
+            f"Return to ready before capture ({config.ready_duration_s:g} s).\n"
+            f"Target q (deg): {np.round(np.rad2deg(config.profile.ready_rad), 2).tolist()}"
+        ):
+            return None
         client.move_joints_torque(
             config.profile.ready_rad,
             duration_s=config.ready_duration_s,
@@ -617,11 +633,44 @@ def _stream_trajectory_run(
     save_run(run_dir, run_data, overwrite=overwrite)
     cont_ok = bool(run_data.meta.get("continuity_ok", False))
     tag = "OK" if cont_ok else "WARN: CLOCK GAPS"
-    print(
-        f"  [{tag}] Saved {run_dir} ({run_data.num_samples} samples, "
-        f"continuity_ok={cont_ok}, blocks={run_data.meta.get('contiguous_blocks')})"
+    logger.info("Saved %s (%d samples, continuity %s)", run_dir, run_data.num_samples, tag)
+    print_joint_table(
+        [
+            ("Span (deg)", np.rad2deg(np.ptp(run_data.arrays["q"], axis=0)), ".2f"),
+            ("Peak |dq| (rad/s)", np.max(np.abs(run_data.arrays["dq"]), axis=0), ".3f"),
+        ],
+        title=f"{run_dir.name} · {run_data.num_samples} samples · Continuity {tag}",
     )
     return True
+
+
+def _write_manifest_atomic(path: Path, payload: dict[str, Any]) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    temp_path = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            json.dump(payload, tmp, indent=2, ensure_ascii=False)
+            tmp.write("\n")
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def load_resume_manifest(config: CampaignConfig, *, sim: bool) -> dict[str, Any]:
+    """Validate session identity before any connection or motion."""
+    path = Path(config.session_dir) / "campaign_manifest.json"
+    if not path.is_file():
+        raise ValueError(f"Missing resume manifest: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    expected = {
+        "mode": "sim" if sim else "real",
+        "profile": config.profile.name,
+        "robot_model": config.profile.robot_model,
+    }
+    for key, value in expected.items():
+        if data.get(key) != value:
+            raise ValueError(f"Resume {key} mismatch: expected {value!r}, got {data.get(key)!r}")
+    return data
 
 
 def run_acquisition_campaign(
@@ -637,6 +686,7 @@ def run_acquisition_campaign(
     """
     from franka_twin.sim.dynamics import RigidBodyModel
 
+    previous = load_resume_manifest(config, sim=client.sim) if config.resume else {}
     profile = config.profile
     tool_box, bare_flange = resolve_tool_geometry(profile)
     rb = RigidBodyModel(profile.robot_model, tool_collision_box_m=tool_box)  # type: ignore[arg-type]
@@ -648,15 +698,83 @@ def run_acquisition_campaign(
 
     session_dir = Path(config.session_dir)
     session_dir.mkdir(parents=True, exist_ok=True)
-    result = CampaignResult(session_dir=session_dir)
+    manifest_path = session_dir / "campaign_manifest.json"
+    result = CampaignResult(
+        session_dir=session_dir, manifest_path=manifest_path, saved_runs=previous.get("saved_runs", {})
+    )
+    status = previous.get("stage_status", {})
+    manifest = {
+        "mode": "sim" if client.sim else "real",
+        "stage_status": status,
+        "created_at_utc": previous.get("created_at_utc") or datetime.now(timezone.utc).isoformat(),
+        "profile": profile.name,
+        "robot_model": profile.robot_model,
+        "load_state": "bare" if is_bare_load else "loaded",
+        "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+        "velocity_scale": float(config.velocity_scale),
+        "accel_scale": float(config.accel_scale),
+        "executed_stages": result.executed_stages,
+        "skipped_stages": result.skipped_stages,
+        "saved_runs": result.saved_runs,
+    }
+
+    def persist() -> None:
+        manifest["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
+        _write_manifest_atomic(manifest_path, manifest)
+
+    def already_done(key: str, run_name: str | None = None) -> bool:
+        nonlocal active
+        active = stage
+        if config.resume and status.get(key) == "done":
+            saved = result.saved_runs.get(run_name) if run_name else None
+            if run_name is None or (saved and is_run_dir(saved)):
+                logger.info("Resume skipping completed %s", key)
+                return True
+        active = key
+        logger.info("Starting %s", key)
+        return False
+
+    def finish(ok: bool, run_dir: Path | None = None) -> None:
+        nonlocal active
+        status[active] = "done" if ok else "skipped"
+        if ok:
+            if stage not in result.executed_stages:
+                result.executed_stages.append(stage)
+            if run_dir is not None:
+                result.saved_runs[run_dir.name] = str(run_dir)
+            logger.info("Completed %s", active)
+        else:
+            result.skipped_stages.append(active)
+            logger.info("Skipped %s", active)
+        persist()
+        active = stage
+
+    def prepare() -> RobotSnapshot | None:
+        snap = _ensure_at_ready(client, config, tool_box, bare_flange, confirm_fn=confirm_fn)
+        if snap is None:
+            finish(False)
+        return snap
+
+    def save_step_alias(run_dir: Path) -> None:
+        # Calibration also consumes the positive J4 capture under this name.
+        nonlocal active
+        active = "step_j4"
+        canonical_dir = session_dir / active
+        save_run(canonical_dir, load_run(run_dir, strict=True), overwrite=config.overwrite)
+        result.saved_runs[active] = str(canonical_dir)
+        status[active] = "done"
+        persist()
+        active = stage
 
     kp_hold = DEFAULT_JOINT_STIFFNESS.copy()
     kd_hold = DEFAULT_JOINT_DAMPING.copy()
     kp_step = DEFAULT_JOINT_STIFFNESS * 0.25
     kd_step = DEFAULT_JOINT_DAMPING * 0.5
 
-    for stage in config.stages:
+    def execute_stage(stage: CampaignStage) -> None:
         if stage == "ready":
+            if already_done("ready"):
+                return
             snap = _check_prestage_robot(client, desk_load_mode)
             summary = _format_stage_summary(
                 stage_label="ready (pure-torque quintic move to profile ready_rad)",
@@ -668,8 +786,8 @@ def run_acquisition_campaign(
                 ],
             )
             if not confirm_fn(summary):
-                result.skipped_stages.append("ready")
-                continue
+                finish(False)
+                return
             client.move_joints_torque(
                 profile.ready_rad,
                 duration_s=config.ready_duration_s,
@@ -680,7 +798,7 @@ def run_acquisition_campaign(
                 velocity_scale=config.velocity_scale,
                 accel_scale=config.accel_scale,
             )
-            result.executed_stages.append("ready")
+            finish(True)
 
         elif stage == "step":
             step_cfg = profile.raw.get("latency_step", {})
@@ -690,12 +808,19 @@ def run_acquisition_campaign(
             baseline_s = float(step_cfg.get("baseline_s", 0.5))
             step_duration_s = float(step_cfg.get("step_duration_s", 0.15))
 
-            any_executed = False
             for j in joints:
                 if not 0 <= j < 7:
                     raise ValueError(f"Step joint index out of range: {j}")
                 for pol in config.step_polarities:
-                    snap_step = _ensure_at_ready(client, config, tool_box, bare_flange)
+                    pol_tag = "pos" if pol > 0 else "neg"
+                    run_name = f"step_j{j + 1}_{pol_tag}"
+                    if already_done(run_name, run_name):
+                        if run_name == "step_j4_pos" and not is_run_dir(session_dir / "step_j4"):
+                            save_step_alias(Path(result.saved_runs[run_name]))
+                        continue
+                    snap_step = prepare()
+                    if snap_step is None:
+                        continue
                     torque_nm = float(pol) * abs(float(amps[j]))
                     t_s, tau_ff = build_safe_step_profile(
                         j,
@@ -705,8 +830,6 @@ def run_acquisition_campaign(
                     )
                     q_hold = np.repeat(snap_step.q[None, :], len(t_s), axis=0)
                     dq_zero = np.zeros_like(q_hold)
-                    pol_tag = "pos" if pol > 0 else "neg"
-                    run_name = f"step_j{j + 1}_{pol_tag}"
                     run_dir = session_dir / "steps" / run_name
                     meta = {
                         "experiment_id": run_name,
@@ -739,22 +862,14 @@ def run_acquisition_campaign(
                         stage_label=f"step ({run_name}, tau_ff={torque_nm:+.2f} N*m)",
                         confirm_fn=confirm_fn,
                     )
-                    if not ok:
-                        result.skipped_stages.append(run_name)
-                        continue
-                    any_executed = True
-                    result.saved_runs[run_name] = str(run_dir)
-                    # Canonical alias expected by `franka-twin calibrate`.
-                    if j == 3 and pol == 1:
-                        canonical_dir = session_dir / "step_j4"
-                        from franka_twin.core.run import load_run
-
-                        save_run(canonical_dir, load_run(run_dir, strict=True), overwrite=config.overwrite)
-                        result.saved_runs["step_j4"] = str(canonical_dir)
-            if any_executed:
-                result.executed_stages.append("step")
+                    finish(ok, run_dir)
+                    if ok and j == 3 and pol == 1:
+                        save_step_alias(run_dir)
 
         elif stage == "dwells":
+            run_name = "bare_dwells" if is_bare_load else "loaded_dwells"
+            if already_done("dwells", run_name):
+                return
             dwell_src = config.dwell_profile if config.dwell_profile is not None else profile
             raw_dwells = dwell_src.raw.get("dwell_poses_deg", [])
             dwell_poses_deg = np.asarray(raw_dwells, dtype=np.float64)
@@ -763,7 +878,9 @@ def run_acquisition_campaign(
                     f"Profile {dwell_src.name!r} has no dwell_poses_deg. "
                     "Pass --dwell-profile configs/dm4310_d435i.yaml when running bare dwells."
                 )
-            snap_dwell = _ensure_at_ready(client, config, tool_box, bare_flange)
+            snap_dwell = prepare()
+            if snap_dwell is None:
+                return
             t_d, q_d, dq_d, ddq_d, windows = _build_dwell_schedule(
                 profile.ready_rad,
                 dwell_poses_deg,
@@ -776,7 +893,6 @@ def run_acquisition_campaign(
                 settle_s=config.dwell_settle_s,
                 hold_s=config.dwell_hold_s,
             )
-            run_name = "bare_dwells" if is_bare_load else "loaded_dwells"
             run_dir = session_dir / run_name
             meta = {
                 "experiment_id": run_name,
@@ -811,22 +927,18 @@ def run_acquisition_campaign(
                     f"Total duration: {t_d[-1]:.1f} s ({len(windows)} timed hold windows)"
                 ],
             )
-            if ok:
-                result.executed_stages.append("dwells")
-                result.saved_runs[run_name] = str(run_dir)
-            else:
-                result.skipped_stages.append("dwells")
+            finish(ok, run_dir)
 
         elif stage == "fourier":
             splits = profile.raw.get("fourier", {}).get("splits") or list(_DEFAULT_FOURIER_SPLITS)
-            any_executed = False
             for idx, sp in enumerate(splits):
                 name = str(sp["name"])
+                if already_done(name, name) or prepare() is None:
+                    continue
                 split_tag = str(sp.get("split", "training"))
                 role_tag = str(sp.get("role", "train"))
                 stretch = float(sp.get("stretch", 1.0))
                 duration_s = float(config.fourier_base_duration_s * max(0.75, stretch))
-                _ensure_at_ready(client, config, tool_box, bare_flange)
                 t_f, q_f, dq_f, ddq_f = build_fourier_trajectory(
                     profile.ready_rad,
                     duration_s=duration_s,
@@ -865,23 +977,17 @@ def run_acquisition_campaign(
                     stage_label=f"fourier ({name}, split={split_tag}, role={role_tag})",
                     confirm_fn=confirm_fn,
                 )
-                if ok:
-                    any_executed = True
-                    result.saved_runs[name] = str(run_dir)
-                else:
-                    result.skipped_stages.append(name)
-            if any_executed:
-                result.executed_stages.append("fourier")
+                finish(ok, run_dir)
 
         elif stage == "wrist":
             from franka_twin.ident.payload import build_inertia_wrist_trajectory
 
-            any_executed = False
             for name, split_tag, seed in (
                 ("inertia_wrist_train", "training", 201),
                 ("inertia_wrist_val", "validation", 202),
             ):
-                _ensure_at_ready(client, config, tool_box, bare_flange)
+                if already_done(name, name) or prepare() is None:
+                    continue
                 t_w, q_w, dq_w, ddq_w = build_inertia_wrist_trajectory(
                     profile.ready_rad,
                     duration_s=config.wrist_duration_s,
@@ -928,16 +1034,15 @@ def run_acquisition_campaign(
                     stage_label=f"wrist ({name}, duration={config.wrist_duration_s:.1f} s)",
                     confirm_fn=confirm_fn,
                 )
-                if ok:
-                    any_executed = True
-                    result.saved_runs[name] = str(run_dir)
-                else:
-                    result.skipped_stages.append(name)
-            if any_executed:
-                result.executed_stages.append("wrist")
+                finish(ok, run_dir)
 
         elif stage == "chirp":
-            snap_chirp = _ensure_at_ready(client, config, tool_box, bare_flange)
+            run_name = f"chirp_j{config.chirp_joint_index + 1}"
+            if already_done("chirp", run_name):
+                return
+            snap_chirp = prepare()
+            if snap_chirp is None:
+                return
             t_c, tau_ff = build_chirp_torque_profile(
                 config.chirp_joint_index,
                 amplitude_nm=config.chirp_amplitude_nm,
@@ -945,7 +1050,6 @@ def run_acquisition_campaign(
             )
             q_hold = np.repeat(snap_chirp.q[None, :], len(t_c), axis=0)
             dq_zero = np.zeros_like(q_hold)
-            run_name = "chirp_j4" if config.chirp_joint_index == 3 else f"chirp_j{config.chirp_joint_index + 1}"
             run_dir = session_dir / run_name
             meta = {
                 "experiment_id": run_name,
@@ -977,30 +1081,18 @@ def run_acquisition_campaign(
                 stage_label=f"chirp ({run_name}, amp={config.chirp_amplitude_nm:.2f} N*m)",
                 confirm_fn=confirm_fn,
             )
-            if ok:
-                result.executed_stages.append("chirp")
-                result.saved_runs[run_name] = str(run_dir)
-            else:
-                result.skipped_stages.append("chirp")
+            finish(ok, run_dir)
 
-    manifest_path = session_dir / "campaign_manifest.json"
-    manifest = {
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "profile": profile.name,
-        "robot_model": profile.robot_model,
-        "load_state": "bare" if is_bare_load else "loaded",
-        "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
-        "velocity_scale": float(config.velocity_scale),
-        "accel_scale": float(config.accel_scale),
-        "executed_stages": result.executed_stages,
-        "skipped_stages": result.skipped_stages,
-        "saved_runs": result.saved_runs,
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return CampaignResult(
-        session_dir=result.session_dir,
-        executed_stages=result.executed_stages,
-        skipped_stages=result.skipped_stages,
-        saved_runs=result.saved_runs,
-        manifest_path=manifest_path,
-    )
+    for stage in config.stages:
+        active = stage
+        Console().rule(f"Stage · {stage}")
+        logger.info("Stage %s", stage)
+        try:
+            execute_stage(stage)
+        except Exception:
+            status[active] = "failed"
+            logger.exception("Campaign failed at %s", active)
+            persist()
+            raise
+    persist()
+    return result

@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
-from shlex import quote
+from shlex import join, quote
+
+from rich.console import Console
 
 from franka_twin import __version__
 from franka_twin.core import (
@@ -92,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--session",
         default=None,
         help="Output session directory for captured Run v2 bundles (required with --execute).",
+    )
+    p_collect.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue an existing campaign (requires --execute and --session).",
     )
     p_collect.add_argument(
         "--stages",
@@ -327,6 +335,8 @@ def _cmd_collect(
     accel_scale: float = 0.35,
     overwrite: bool = False,
     yes: bool = False,
+    resume: bool = False,
+    verbose: bool = False,
 ) -> int:
     import numpy as np
 
@@ -342,7 +352,12 @@ def _cmd_collect(
         get_joint_limits,
         run_acquisition_campaign,
     )
+    from franka_twin.robot.campaign import load_resume_manifest
     from franka_twin.sim import RigidBodyModel
+
+    if resume and (not execute or not session):
+        logger.error("[REJECTED] --resume requires --execute and --session.")
+        return 2
 
     profile = load_profile(profile_path)
     target_host = (
@@ -432,6 +447,9 @@ def _cmd_collect(
         )
         return 0 if (compat_ok and not colliding and traj_ok) else 1
 
+    if colliding or not traj_ok:
+        logger.error("[REJECTED] Campaign preflight failed.")
+        return 2
     if not session:
         logger.error("[REJECTED] --execute requires --session <output_dir>.")
         return 2
@@ -465,32 +483,58 @@ def _cmd_collect(
         velocity_scale=float(velocity_scale),
         accel_scale=float(accel_scale),
         overwrite=bool(overwrite),
+        resume=resume,
     )
+    if resume:
+        try:
+            load_resume_manifest(cfg, sim=sim)
+        except ValueError as exc:
+            logger.error("[REJECTED] %s", exc)
+            return 2
+    configure_logging(verbose=verbose, log_file=Path(session) / "campaign.log")
     client = FrankaClient(
         host=target_host,
         model=profile.robot_model,  # type: ignore[arg-type]
         sim=sim,
         allow_collision_behavior_write=approve_collision_behavior,
     )
-    confirm_fn = (lambda _summary: True) if (yes and sim) else default_interactive_confirm
+    confirm_fn = default_interactive_confirm
+    if sim:
+        confirm_fn = (lambda _summary: True) if yes else partial(
+            default_interactive_confirm, require_keyword=None
+        )
     res = run_acquisition_campaign(client, cfg, confirm_fn=confirm_fn)
     print_kv_panel(
         "Campaign complete",
         [
             ("Session", str(res.session_dir)),
+            ("Saved runs", ", ".join(res.saved_runs) or "—"),
             ("Executed stages", ", ".join(res.executed_stages) or "—"),
             ("Skipped stages", ", ".join(res.skipped_stages) or "—"),
             ("Manifest", str(res.manifest_path)),
         ],
     )
-    print_next_steps(
-        [
-            (
-                "Calibrate",
-                f"uv run franka-twin calibrate --session {quote(str(res.session_dir))} --output outputs/calibration",
-            )
+    console = Console()
+    if res.skipped_stages or res.saved_runs:
+        console.rule("Next steps", style="green")
+    if res.skipped_stages:
+        cmd = [
+            "franka-twin", "collect", "--execute", "--resume", "--session", session,
+            "--profile", profile_path, "--host", target_host, "--stages", *stages,
+            "--load-state", load_state, "--fourier-amplitude", str(fourier_amplitude),
+            "--velocity-scale", str(velocity_scale), "--accel-scale", str(accel_scale),
         ]
-    )
+        cmd.append("--sim" if sim else "--approve-collision-behavior")
+        if dwell_profile_path:
+            cmd.extend(["--dwell-profile", dwell_profile_path])
+        if step_joints:
+            cmd.extend(["--step-joints", *map(str, step_joints)])
+        console.print(join(cmd), markup=False, highlight=False, soft_wrap=True)
+    if res.saved_runs:
+        console.print(
+            f"franka-twin calibrate --session {quote(session)} --output outputs/calibration",
+            markup=False, highlight=False, soft_wrap=True,
+        )
     return 0
 
 
@@ -932,6 +976,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             accel_scale=args.accel_scale,
             overwrite=args.overwrite,
             yes=args.yes,
+            resume=args.resume,
+            verbose=args.verbose,
         )
     if args.command == "calibrate":
         return _cmd_calibrate(
