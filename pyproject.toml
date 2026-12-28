@@ -39,6 +39,9 @@ dev = [
     "ruff>=0.11",
 ]
 
+[project.scripts]
+franka-twin = "franka_twin.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/franka_twin"]
 
