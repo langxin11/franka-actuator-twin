@@ -1,5 +1,10 @@
 """Offline Franka rigid-body dynamics, torque controllers and actuator simulation."""
 
+from franka_twin.sim.controllers import (
+    JointImpedanceConfig,
+    JointImpedanceController,
+    TorqueStopController,
+)
 from franka_twin.sim.dynamics import (
     DM4310_D435I_CAD_REF_MASS_KG,
     FR3_TORQUE_LIMITS,
@@ -10,14 +15,77 @@ from franka_twin.sim.dynamics import (
     resolve_menagerie_xml,
     rot_z,
 )
+from franka_twin.sim.eval import (
+    L1Result,
+    L2Result,
+    L3Result,
+    Segment,
+    evaluate_l1_torque,
+    evaluate_l2_open_loop,
+    evaluate_l3_closed_loop,
+    evaluate_model_suite,
+    geodesic_rotation_error_deg,
+    grouped_joint_summary,
+)
+from franka_twin.sim.experiment import run_m1_offline_experiment
+from franka_twin.sim.plant import (
+    ActuatorPlant,
+    PlantConfig,
+    box_qp_kkt_residual,
+    frames_to_run_data,
+    solve_friction_box_qp,
+)
+from franka_twin.sim.synthetic import (
+    cad_scaled_dm4310_payload,
+    default_m1_friction_params,
+    default_m3_friction_params,
+    default_panda_armature,
+    generate_bidirectional_pulse_run,
+    generate_chirp_run,
+    generate_fourier_run,
+    generate_inertia_wrist_run,
+    generate_m2_calibration_session,
+    generate_paired_dwell_runs,
+    generate_step_run,
+)
 
 __all__ = [
     "DM4310_D435I_CAD_REF_MASS_KG",
     "FR3_TORQUE_LIMITS",
     "PANDA_ATTACHMENT_TO_FLANGE_Z_DEG",
     "PANDA_TORQUE_LIMITS",
+    "ActuatorPlant",
+    "JointImpedanceConfig",
+    "JointImpedanceController",
+    "L1Result",
+    "L2Result",
+    "L3Result",
+    "PlantConfig",
     "RigidBodyModel",
+    "Segment",
+    "TorqueStopController",
+    "box_qp_kkt_residual",
+    "cad_scaled_dm4310_payload",
+    "default_m1_friction_params",
+    "default_m3_friction_params",
+    "default_panda_armature",
+    "evaluate_l1_torque",
+    "evaluate_l2_open_loop",
+    "evaluate_l3_closed_loop",
+    "evaluate_model_suite",
+    "frames_to_run_data",
+    "generate_bidirectional_pulse_run",
+    "generate_chirp_run",
+    "generate_fourier_run",
+    "generate_inertia_wrist_run",
+    "generate_m2_calibration_session",
+    "generate_paired_dwell_runs",
+    "generate_step_run",
+    "geodesic_rotation_error_deg",
+    "grouped_joint_summary",
     "inertia_3x3_to_mj_fullinertia",
     "resolve_menagerie_xml",
     "rot_z",
+    "run_m1_offline_experiment",
+    "solve_friction_box_qp",
 ]
