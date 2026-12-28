@@ -1,0 +1,95 @@
+name: dm4310_d435i
+description: Panda with DM4310 adaptive tactile gripper (dual pts_2_0) and Intel RealSense D435i
+
+robot:
+  model: panda
+  host: 172.16.1.2
+  server_version: 5
+  control_mode: torque_only
+
+ready_deg: [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
+desk_load_mode: bare-only
+
+flange_frame: panda_link8
+flange_z_offset_m: 0.107
+attachment_frame: attachment
+attachment_to_flange_z_deg: 135.0
+flange_yaw_deg: 45.0
+
+nominal_mass_kg: 0.797
+reference_opening_rad: 0.0
+left_sensor: pts_2_0
+right_sensor: pts_2_0
+with_camera: true
+companion_repo: adaptive_tactile_gripper_description
+fallback_collision_box_m: [0.14, 0.12, 0.18]
+
+latency_step:
+  enabled: true
+  joint_indices: [0, 1, 2, 3, 4, 5, 6]
+  step_torque_Nm: [3.0, 3.0, 3.0, 3.0, 1.5, 1.5, 1.0]
+  baseline_s: 0.5
+  step_duration_s: 0.15
+
+dwell_poses_deg:
+  - [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  - [5.0, -6.0, 15.0, -14.0, 35.0, 30.0, -25.0]
+  - [-5.0, 6.0, -15.0, 22.0, -35.0, -18.0, 25.0]
+  - [6.0, -5.0, -20.0, 15.0, 40.0, -16.0, 30.0]
+  - [-6.0, 5.0, 20.0, -12.0, -40.0, 28.0, -30.0]
+  - [4.0, 6.0, 18.0, 20.0, 20.0, 35.0, 35.0]
+  - [-4.0, -6.0, -18.0, 12.0, -20.0, -18.0, -35.0]
+  - [0.0, 4.0, 25.0, -8.0, 30.0, -15.0, -20.0]
+  - [5.0, 4.0, -18.0, -10.0, 28.0, 28.0, 20.0]
+  - [-5.0, -4.0, 18.0, 16.0, -28.0, -18.0, -20.0]
+  - [3.0, -5.0, 12.0, 18.0, -32.0, 22.0, 30.0]
+dwell_train_count: 8
+sweep_span_deg:
+  j12: 10.0
+  j37: 15.0
+fourier:
+  amplitude: 0.75
+  splits:
+    - name: 03_fourier_train_slow
+      split: training
+      role: train
+      stretch: 2.0
+    - name: 04_fourier_train_fast
+      split: training
+      role: train
+      stretch: 1.0
+    - name: 05_fourier_val_select
+      split: validation
+      role: val_select
+      stretch: 1.5
+    - name: 06_fourier_test_final
+      split: validation
+      role: test_final
+      stretch: 1.0
+
+handeye:
+  camera_model: Intel RealSense D435i
+  camera_frame: d435i_color_optical_frame
+  image_width: 1280
+  image_height: 720
+  working_distance_m: [0.30, 0.55]
+  charuco:
+    model: DFOPTIX CC200-15-11.25
+    squares_x: 12
+    squares_y: 9
+    square_length_m: 0.015
+    marker_length_m: 0.01125
+    dictionary: auto
+  nominal_frames_in_gripper:
+    d435i_color_optical_frame:
+      pos_m: [-0.02, -0.069567561, 0.023799128]
+      quat_wxyz: [0.99254619, -0.12186902, 0.0, 0.0]
+    d435i_depth_optical_frame:
+      pos_m: [-0.005, -0.069567561, 0.023799128]
+      quat_wxyz: [0.99254619, -0.12186902, 0.0, 0.0]
+    d435i_link:
+      pos_m: [-0.005, -0.069567561, 0.023799128]
+      quat_wxyz: [0.55720761, 0.43533858, -0.43533858, 0.55720761]
+    d435i_bottom_screw_frame:
+      pos_m: [0.0125, -0.060003228, 0.010489975]
+      quat_wxyz: [0.55720761, 0.43533858, -0.43533858, 0.55720761]

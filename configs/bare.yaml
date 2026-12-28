@@ -1,0 +1,54 @@
+name: bare
+description: Bare Franka Emika Panda flange (no mounted tool or camera)
+
+robot:
+  model: panda
+  host: 172.16.1.2
+  server_version: 5
+  control_mode: torque_only
+
+ready_deg: [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
+desk_load_mode: bare-only
+
+flange_frame: panda_link8
+flange_z_offset_m: 0.107
+attachment_frame: attachment
+attachment_to_flange_z_deg: 135.0
+flange_yaw_deg: 0.0
+
+nominal_mass_kg: 0.0
+with_camera: false
+
+latency_step:
+  enabled: true
+  joint_indices: [0, 1, 2, 3, 4, 5, 6]
+  step_torque_Nm: [3.0, 3.0, 3.0, 3.0, 1.5, 1.5, 1.0]
+  baseline_s: 0.5
+  step_duration_s: 0.15
+
+dwell_poses_deg: []
+dwell_train_count: 0
+sweep_span_deg:
+  j12: 10.0
+  j37: 15.0
+fourier:
+  amplitude: 1.0
+  splits:
+    - name: 03_fourier_train_slow
+      split: training
+      role: train
+      stretch: 2.0
+    - name: 04_fourier_train_fast
+      split: training
+      role: train
+      stretch: 1.0
+    - name: 05_fourier_val_select
+      split: validation
+      role: val_select
+      stretch: 1.5
+    - name: 06_fourier_test_final
+      split: validation
+      role: test_final
+      stretch: 1.0
+
+handeye: null
