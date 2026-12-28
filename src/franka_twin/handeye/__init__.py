@@ -12,6 +12,15 @@ from .capture import (
     save_handeye_session,
     validate_handeye_session,
 )
+from .live_capture import (
+    CameraBackend,
+    CapturedImage,
+    RealSenseCameraBackend,
+    board_spec_from_profile,
+    capture_stationary_handeye_frame,
+    run_automated_handeye_capture,
+    run_interactive_handeye_capture,
+)
 from .solve import (
     HandEyeBAResult,
     HandEyeSolveConfig,
@@ -30,7 +39,14 @@ from .solve import (
 
 __all__ = [
     "BoardSpec",
+    "CameraBackend",
     "CameraIntrinsics",
+    "CapturedImage",
+    "RealSenseCameraBackend",
+    "board_spec_from_profile",
+    "capture_stationary_handeye_frame",
+    "run_automated_handeye_capture",
+    "run_interactive_handeye_capture",
     "HandEyeBAResult",
     "HandEyeCaptureConfig",
     "HandEyeFrame",

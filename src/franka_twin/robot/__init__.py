@@ -1,5 +1,14 @@
 """Torque-mode `franky` robot interface, 1 kHz recorder, excitation, and runtime wrapper."""
 
+from franka_twin.robot.campaign import (
+    ALL_CAMPAIGN_STAGES,
+    CampaignConfig,
+    CampaignResult,
+    CampaignStage,
+    default_interactive_confirm,
+    resolve_tool_geometry,
+    run_acquisition_campaign,
+)
 from franka_twin.robot.client import (
     FrankaClient,
     RobotSnapshot,
@@ -16,6 +25,7 @@ from franka_twin.robot.excite import (
     validate_joint_trajectory,
 )
 from franka_twin.robot.recorder import TorqueRunRecorder
+from franka_twin.robot.runtime import CalibratedFrankaRuntime, CalibratedParameters
 from franka_twin.robot.safety import (
     ALLOWED_TORQUE_MOTIONS,
     LOOPBACK_HOSTS,
@@ -32,6 +42,13 @@ from franka_twin.robot.safety import (
 )
 
 __all__ = [
+    "ALL_CAMPAIGN_STAGES",
+    "CampaignConfig",
+    "CampaignResult",
+    "CampaignStage",
+    "default_interactive_confirm",
+    "resolve_tool_geometry",
+    "run_acquisition_campaign",
     "TorqueTrackingSession",
     "build_safe_step_profile",
     "build_fourier_trajectory",
@@ -45,6 +62,8 @@ __all__ = [
     "extract_active_errors",
     "affine_to_col_major_16",
     "col_major_16_to_matrix",
+    "CalibratedFrankaRuntime",
+    "CalibratedParameters",
     "ExcitationPlan",
     "FrankaClient",
     "PayloadSpec",

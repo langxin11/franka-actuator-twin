@@ -1,0 +1,1006 @@
+"""Interactive, torque-only dynamics acquisition campaign orchestrator (`collect --execute`)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+
+from franka_twin.core.profile import RobotProfile
+from franka_twin.core.run import save_run
+from franka_twin.robot.client import (
+    DeskLoadMode,
+    FrankaClient,
+    RobotSnapshot,
+    TorqueTrackingSession,
+)
+from franka_twin.robot.excite import (
+    build_chirp_torque_profile,
+    build_fourier_trajectory,
+    build_safe_step_profile,
+    quintic_blend,
+)
+from franka_twin.robot.recorder import TorqueRunRecorder
+from franka_twin.robot.safety import (
+    DEFAULT_JOINT_DAMPING,
+    DEFAULT_JOINT_STIFFNESS,
+    assert_bare_desk_load,
+    get_joint_limits,
+    get_kinematic_limits,
+)
+
+if TYPE_CHECKING:
+    from franka_twin.sim.dynamics import RigidBodyModel
+
+CampaignStage = Literal["ready", "step", "dwells", "fourier", "wrist", "chirp"]
+ALL_CAMPAIGN_STAGES: tuple[CampaignStage, ...] = (
+    "ready",
+    "step",
+    "dwells",
+    "fourier",
+    "wrist",
+    "chirp",
+)
+_IDLE_MODES = ("RobotMode.Idle", "Idle", "1")
+_DEFAULT_FOURIER_SPLITS: tuple[dict[str, Any], ...] = (
+    {"name": "03_fourier_train_slow", "split": "training", "role": "train", "stretch": 2.0},
+    {"name": "04_fourier_train_fast", "split": "training", "role": "train", "stretch": 1.0},
+    {"name": "05_fourier_val_select", "split": "validation", "role": "val_select", "stretch": 1.5},
+    {"name": "06_fourier_test_final", "split": "validation", "role": "test_final", "stretch": 1.0},
+)
+
+
+@dataclass(frozen=True)
+class CampaignConfig:
+    """Declarative configuration for a staged torque-mode acquisition campaign."""
+
+    profile: RobotProfile
+    session_dir: Path
+    stages: tuple[CampaignStage, ...] = ("ready", "step", "dwells", "fourier")
+    load_state: Literal["auto", "bare", "loaded"] = "auto"
+    dwell_profile: RobotProfile | None = None
+    step_joints: tuple[int, ...] | None = None
+    step_polarities: tuple[int, ...] = (1, -1)
+    fourier_amplitude_rad: float = 0.25
+    fourier_base_duration_s: float = 8.0
+    wrist_duration_s: float = 8.0
+    chirp_joint_index: int = 3
+    chirp_amplitude_nm: float = 2.0
+    chirp_duration_s: float = 8.0
+    dwell_approach_offset_rad: float = 0.03
+    dwell_transition_s: float = 3.5
+    dwell_approach_s: float = 1.5
+    dwell_settle_s: float = 0.5
+    dwell_hold_s: float = 1.5
+    velocity_scale: float = 0.35
+    accel_scale: float = 0.35
+    ready_duration_s: float = 4.0
+    stream_period_s: float = 0.005
+    step_period_s: float = 0.002
+    command_lpf_cutoff_hz: float = 100.0
+    overwrite: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.stages:
+            raise ValueError("stages must be non-empty")
+        for stage in self.stages:
+            if stage not in ALL_CAMPAIGN_STAGES:
+                raise ValueError(f"Unknown campaign stage: {stage!r}")
+        if self.load_state not in ("auto", "bare", "loaded"):
+            raise ValueError(f"Invalid load_state: {self.load_state!r}")
+        if not (0.0 < self.velocity_scale <= 1.0 and 0.0 < self.accel_scale <= 1.0):
+            raise ValueError("velocity_scale and accel_scale must lie in (0, 1]")
+        if not (np.isfinite(self.fourier_amplitude_rad) and self.fourier_amplitude_rad > 0.0):
+            raise ValueError("fourier_amplitude_rad must be finite and positive")
+        if not (np.isfinite(self.command_lpf_cutoff_hz) and self.command_lpf_cutoff_hz > 0.0):
+            raise ValueError("command_lpf_cutoff_hz must be finite and positive")
+        for pol in self.step_polarities:
+            if pol not in (-1, 1):
+                raise ValueError(f"step_polarities entries must be +1 or -1, got {pol!r}")
+        if not (0 <= self.chirp_joint_index < 7):
+            raise ValueError(f"chirp_joint_index must be in 0..6, got {self.chirp_joint_index}")
+        for name, val in (
+            ("fourier_base_duration_s", self.fourier_base_duration_s),
+            ("wrist_duration_s", self.wrist_duration_s),
+            ("chirp_duration_s", self.chirp_duration_s),
+            ("dwell_approach_offset_rad", self.dwell_approach_offset_rad),
+            ("dwell_transition_s", self.dwell_transition_s),
+            ("dwell_approach_s", self.dwell_approach_s),
+            ("dwell_settle_s", self.dwell_settle_s),
+            ("dwell_hold_s", self.dwell_hold_s),
+            ("ready_duration_s", self.ready_duration_s),
+            ("stream_period_s", self.stream_period_s),
+            ("step_period_s", self.step_period_s),
+        ):
+            if not (np.isfinite(val) and val > 0.0):
+                raise ValueError(f"{name} must be finite and positive")
+
+
+@dataclass(frozen=True)
+class CampaignResult:
+    """Summary of executed/skipped stages and written Run v2 directories."""
+
+    session_dir: Path
+    executed_stages: list[str] = field(default_factory=list)
+    skipped_stages: list[str] = field(default_factory=list)
+    saved_runs: dict[str, str] = field(default_factory=dict)
+    manifest_path: Path | None = None
+
+
+def resolve_tool_geometry(profile: RobotProfile) -> tuple[tuple[float, float, float] | None, bool]:
+    """Return `(tool_collision_box_m, bare_flange)` required for live hardware preflight."""
+    raw_box = profile.raw.get("fallback_collision_box_m")
+    if raw_box is not None:
+        arr = np.asarray(raw_box, dtype=np.float64)
+        if arr.shape != (3,) or not np.isfinite(arr).all() or np.any(arr <= 0.0):
+            raise ValueError(f"Invalid fallback_collision_box_m in profile {profile.name!r}")
+        return (float(arr[0]), float(arr[1]), float(arr[2])), False
+    if profile.name == "bare":
+        return None, True
+    raise ValueError(
+        f"Profile {profile.name!r} must define fallback_collision_box_m for live hardware preflight."
+    )
+
+
+def default_interactive_confirm(summary: str) -> bool:
+    """Require an interactive TTY confirmation (`y`/`yes`) before every robot stage."""
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "Interactive confirmation requires a TTY stdin. "
+            "Refusing to run hardware motion non-interactively."
+        )
+    print("\n" + "=" * 72)
+    print(summary)
+    print("=" * 72)
+    answer = input("Proceed with this stage? [y/N]: ").strip().lower()
+    return answer in ("y", "yes")
+
+
+def _check_prestage_robot(
+    client: FrankaClient,
+    desk_load_mode: DeskLoadMode,
+    *,
+    settle_wait_s: float = 1.5,
+) -> RobotSnapshot:
+    deadline = time.monotonic() + max(0.0, settle_wait_s)
+    while True:
+        snap = client.read_snapshot()
+        if snap.has_errors or snap.current_errors:
+            raise RuntimeError(f"Robot has active errors before stage start: {snap.current_errors}")
+        if snap.robot_mode not in _IDLE_MODES:
+            raise RuntimeError(f"Expected RobotMode.Idle before stage start, got {snap.robot_mode}")
+        assert_bare_desk_load(
+            snap.m_ee,
+            snap.m_load,
+            snap.m_total,
+            allow_nonzero=(desk_load_mode == "explicit-nonzero"),
+        )
+        max_dq = float(np.max(np.abs(snap.dq)))
+        if max_dq <= 0.02:
+            return snap
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Robot is not stationary before stage start: max|dq|={max_dq:.4f} rad/s"
+            )
+        time.sleep(0.05)
+
+
+def _format_stage_summary(
+    *,
+    stage_label: str,
+    run_path: Path | None,
+    snap: RobotSnapshot,
+    q_traj: np.ndarray | None = None,
+    dq_traj: np.ndarray | None = None,
+    ddq_traj: np.ndarray | None = None,
+    tau_ff_traj: np.ndarray | None = None,
+    extra_lines: list[str] | None = None,
+) -> str:
+    lines = [
+        f"Stage: {stage_label}",
+        f"Target path: {run_path if run_path is not None else '(no recording)'}",
+        (
+            f"Robot state: mode={snap.robot_mode}, errors={snap.current_errors}, "
+            f"m_ee={snap.m_ee:.4f} m_load={snap.m_load:.4f} m_total={snap.m_total:.4f} kg"
+        ),
+    ]
+    if q_traj is not None and len(q_traj):
+        disp = float(np.max(np.abs(q_traj - snap.q)))
+        lines.append(f"Motion: samples={len(q_traj)}, max_displacement={disp:.3f} rad")
+    if dq_traj is not None and len(dq_traj):
+        lines.append(f"Peak |dq|: {float(np.max(np.abs(dq_traj))):.3f} rad/s")
+    if ddq_traj is not None and len(ddq_traj):
+        lines.append(f"Peak |ddq|: {float(np.max(np.abs(ddq_traj))):.3f} rad/s^2")
+    if tau_ff_traj is not None and len(tau_ff_traj):
+        lines.append(f"Peak |tau_ff|: {float(np.max(np.abs(tau_ff_traj))):.3f} N*m")
+    lines.append("Dense stride=1 self-collision & kinematic preflight: CLEAR")
+    if extra_lines:
+        lines.extend(extra_lines)
+    return "\n".join(lines)
+
+
+def _preflight_trajectory(
+    rb: RigidBodyModel,
+    *,
+    q_traj: np.ndarray,
+    dq_traj: np.ndarray,
+    ddq_traj: np.ndarray,
+    velocity_scale: float,
+    accel_scale: float,
+    margin_rad: float = 0.02,
+) -> None:
+    vel_lim, acc_lim = get_kinematic_limits(rb.robot_model)
+    ok, issues = rb.check_trajectory_safety(
+        q_traj,
+        dq_traj,
+        ddq_traj,
+        stride=1,
+        margin_rad=margin_rad,
+        max_vel=vel_lim * velocity_scale,
+        max_acc=acc_lim * accel_scale,
+    )
+    if not ok:
+        raise RuntimeError(f"Trajectory safety preflight failed: {'; '.join(issues[:5])}")
+
+
+def _interp_rows(t_grid: np.ndarray, arr: np.ndarray, elapsed: float) -> np.ndarray:
+    """Linearly interpolate an `(N, 7)` grid at `elapsed`, clamped to endpoints."""
+    if elapsed <= float(t_grid[0]):
+        return arr[0].copy()
+    if elapsed >= float(t_grid[-1]):
+        return arr[-1].copy()
+    idx = int(np.searchsorted(t_grid, elapsed, side="right")) - 1
+    idx = max(0, min(idx, len(t_grid) - 2))
+    t0, t1 = float(t_grid[idx]), float(t_grid[idx + 1])
+    alpha = (elapsed - t0) / (t1 - t0) if t1 > t0 else 0.0
+    return (1.0 - alpha) * arr[idx] + alpha * arr[idx + 1]
+
+
+def _append_quintic_segment(
+    q_chunks: list[np.ndarray],
+    dq_chunks: list[np.ndarray],
+    ddq_chunks: list[np.ndarray],
+    q_start: np.ndarray,
+    q_end: np.ndarray,
+    duration_s: float,
+    dt: float,
+) -> None:
+    n = max(1, round(duration_s / dt))
+    span = q_end - q_start
+    q_seg = np.empty((n, 7), dtype=np.float64)
+    dq_seg = np.empty((n, 7), dtype=np.float64)
+    ddq_seg = np.empty((n, 7), dtype=np.float64)
+    for k in range(n):
+        s, sd, sdd = quintic_blend((k + 1) * dt, duration_s)
+        q_seg[k] = q_start + s * span
+        dq_seg[k] = sd * span
+        ddq_seg[k] = sdd * span
+    q_chunks.append(q_seg)
+    dq_chunks.append(dq_seg)
+    ddq_chunks.append(ddq_seg)
+
+
+def _append_hold_segment(
+    q_chunks: list[np.ndarray],
+    dq_chunks: list[np.ndarray],
+    ddq_chunks: list[np.ndarray],
+    q_hold: np.ndarray,
+    duration_s: float,
+    dt: float,
+) -> None:
+    n = max(1, round(duration_s / dt))
+    q_chunks.append(np.repeat(q_hold[None, :], n, axis=0))
+    dq_chunks.append(np.zeros((n, 7), dtype=np.float64))
+    ddq_chunks.append(np.zeros((n, 7), dtype=np.float64))
+
+
+def _build_dwell_schedule(
+    ready_rad: np.ndarray,
+    dwell_poses_deg: np.ndarray,
+    *,
+    q_start: np.ndarray | None = None,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    approach_offset_rad: float,
+    transition_s: float,
+    approach_s: float,
+    settle_s: float,
+    hold_s: float,
+    dt: float = 0.001,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
+    """Build one continuous bidirectional dwell trajectory and timed hold descriptors."""
+    start_q = ready_rad.copy() if q_start is None else np.asarray(q_start, dtype=np.float64).copy()
+    q_chunks: list[np.ndarray] = [start_q[None, :].copy()]
+    dq_chunks: list[np.ndarray] = [np.zeros((1, 7), dtype=np.float64)]
+    ddq_chunks: list[np.ndarray] = [np.zeros((1, 7), dtype=np.float64)]
+    cur_q = start_q.copy()
+    cur_idx = 1
+    windows: list[dict[str, Any]] = []
+
+    for pid, off_deg in enumerate(dwell_poses_deg):
+        target_q = ready_rad + np.deg2rad(off_deg)
+        for approach_dir in (1, -1):
+            # approach_dir=+1 approaches from below (q < target); -1 approaches from above.
+            q_pre = np.clip(target_q - approach_dir * approach_offset_rad, lower + 0.03, upper - 0.03)
+            _append_quintic_segment(q_chunks, dq_chunks, ddq_chunks, cur_q, q_pre, transition_s, dt)
+            cur_idx += len(q_chunks[-1])
+            _append_quintic_segment(q_chunks, dq_chunks, ddq_chunks, q_pre, target_q, approach_s, dt)
+            cur_idx += len(q_chunks[-1])
+            _append_hold_segment(q_chunks, dq_chunks, ddq_chunks, target_q, settle_s, dt)
+            cur_idx += len(q_chunks[-1])
+            hold_start_t = (cur_idx - 1) * dt
+            _append_hold_segment(q_chunks, dq_chunks, ddq_chunks, target_q, hold_s, dt)
+            cur_idx += len(q_chunks[-1])
+            hold_end_t = (cur_idx - 1) * dt
+            windows.append(
+                {
+                    "pair_id": f"pose_{pid:02d}",
+                    "approach_dir": int(approach_dir),
+                    "target_q": target_q.copy(),
+                    "t_start": float(hold_start_t),
+                    "t_end": float(hold_end_t),
+                }
+            )
+            cur_q = target_q.copy()
+
+    # Smoothly return to ready at the end of the continuous dwell run.
+    _append_quintic_segment(q_chunks, dq_chunks, ddq_chunks, cur_q, ready_rad, transition_s, dt)
+    q_all = np.vstack(q_chunks)
+    dq_all = np.vstack(dq_chunks)
+    ddq_all = np.vstack(ddq_chunks)
+    t_all = np.arange(len(q_all), dtype=np.float64) * dt
+    return t_all, q_all, dq_all, ddq_all, windows
+
+
+def _ensure_at_ready(
+    client: FrankaClient,
+    config: CampaignConfig,
+    tool_box: tuple[float, float, float] | None,
+    bare_flange: bool,
+    *,
+    tol_rad: float = 0.06,
+) -> RobotSnapshot:
+    snap = _check_prestage_robot(client, config.profile.desk_load_mode)  # type: ignore[arg-type]
+    if float(np.max(np.abs(snap.q - config.profile.ready_rad))) > tol_rad:
+        client.move_joints_torque(
+            config.profile.ready_rad,
+            duration_s=config.ready_duration_s,
+            preflight_check=True,
+            tool_collision_box_m=tool_box,
+            bare_flange=bare_flange,
+            desk_load_mode=config.profile.desk_load_mode,  # type: ignore[arg-type]
+            velocity_scale=config.velocity_scale,
+            accel_scale=config.accel_scale,
+        )
+        snap = _check_prestage_robot(client, config.profile.desk_load_mode)  # type: ignore[arg-type]
+    return snap
+
+
+def _stream_trajectory_run(
+    client: FrankaClient,
+    *,
+    rb: RigidBodyModel,
+    run_dir: Path,
+    t_grid: np.ndarray,
+    q_traj: np.ndarray,
+    dq_traj: np.ndarray,
+    ddq_traj: np.ndarray | None,
+    tau_ff_traj: np.ndarray | None,
+    stiffness: np.ndarray,
+    damping: np.ndarray,
+    compensate_coriolis: bool,
+    desk_load_mode: DeskLoadMode,
+    velocity_scale: float,
+    accel_scale: float,
+    period_s: float,
+    meta: dict[str, Any],
+    overwrite: bool,
+    stage_label: str,
+    confirm_fn: Callable[[str], bool],
+    timed_windows: list[dict[str, Any]] | None = None,
+    base_segments: list[dict[str, Any]] | None = None,
+    extra_summary: list[str] | None = None,
+) -> bool:
+    """Preflight, confirm, stream one pure-torque Run v2 capture, and atomically save it."""
+    snap = _check_prestage_robot(client, desk_load_mode)
+    start_err = float(np.max(np.abs(snap.q - q_traj[0])))
+    if start_err > 0.06:
+        raise RuntimeError(
+            f"Stage {stage_label!r} requires starting near q_traj[0]; "
+            f"current max|q - q0|={start_err:.4f} rad. "
+            "Run the 'ready' stage first."
+        )
+    dt_grid = float(t_grid[1] - t_grid[0]) if len(t_grid) > 1 else 0.001
+    leadin_s = 0.0
+    if start_err > 1e-3:
+        # Smooth quintic lead-in from settled Idle pose to q_traj[0] so t=0 has zero jump.
+        leadin_s = 0.6
+        n_lead = max(1, round(leadin_s / dt_grid))
+        q_lead = np.empty((n_lead, 7), dtype=np.float64)
+        dq_lead = np.empty_like(q_lead)
+        ddq_lead = np.empty_like(q_lead)
+        span = q_traj[0] - snap.q
+        for k in range(n_lead):
+            s, sd, sdd = quintic_blend(k * dt_grid, leadin_s)
+            q_lead[k] = snap.q + s * span
+            dq_lead[k] = sd * span
+            ddq_lead[k] = sdd * span
+        q_traj = np.vstack([q_lead, q_traj])
+        dq_traj = np.vstack([dq_lead, dq_traj])
+        ddq_base = np.zeros((len(q_traj) - n_lead, 7), dtype=np.float64) if ddq_traj is None else ddq_traj
+        ddq_traj = np.vstack([ddq_lead, ddq_base])
+        if tau_ff_traj is not None:
+            tau_ff_traj = np.vstack([np.zeros((n_lead, 7), dtype=np.float64), tau_ff_traj])
+        t_grid = np.concatenate([np.arange(n_lead, dtype=np.float64) * dt_grid, t_grid + leadin_s])
+        if timed_windows is not None:
+            timed_windows = [
+                {**w, "t_start": float(w["t_start"]) + leadin_s, "t_end": float(w["t_end"]) + leadin_s}
+                for w in timed_windows
+            ]
+    ddq_check = np.zeros_like(q_traj) if ddq_traj is None else ddq_traj
+    _preflight_trajectory(
+        rb,
+        q_traj=q_traj,
+        dq_traj=dq_traj,
+        ddq_traj=ddq_check,
+        velocity_scale=velocity_scale,
+        accel_scale=accel_scale,
+    )
+    summary = _format_stage_summary(
+        stage_label=stage_label,
+        run_path=run_dir,
+        snap=snap,
+        q_traj=q_traj,
+        dq_traj=dq_traj,
+        ddq_traj=ddq_traj,
+        tau_ff_traj=tau_ff_traj,
+        extra_lines=extra_summary,
+    )
+    if not confirm_fn(summary):
+        return False
+
+    recorder = TorqueRunRecorder()
+    duration_s = float(t_grid[-1])
+    tau_ff_grid = np.zeros_like(q_traj) if tau_ff_traj is None else tau_ff_traj
+    window_marks: list[dict[str, Any]] = []
+    active_window: dict[str, Any] | None = None
+    win_cursor = 0
+    leadin_end_idx = 0
+    n_motion = 0
+
+    with TorqueTrackingSession(
+        client,
+        recorder,
+        stiffness=stiffness,
+        damping=damping,
+        compensate_coriolis=compensate_coriolis,
+        desk_load_mode=desk_load_mode,
+        preflight_q=snap.q,
+    ) as session:
+        t0 = time.monotonic()
+        while True:
+            elapsed = time.monotonic() - t0
+            if leadin_s > 0.0 and leadin_end_idx == 0 and elapsed >= leadin_s:
+                leadin_end_idx = recorder.num_samples
+            q_cmd = _interp_rows(t_grid, q_traj, elapsed)
+            dq_cmd = _interp_rows(t_grid, dq_traj, elapsed)
+            ff_cmd = _interp_rows(t_grid, tau_ff_grid, elapsed)
+            session.set_target(q_cmd, dq_cmd, ff_cmd)
+
+            if timed_windows is not None:
+                if active_window is not None and elapsed >= active_window["t_end"]:
+                    end_idx = recorder.num_samples
+                    if end_idx > active_window["start"]:
+                        window_marks.append(
+                            {
+                                "pair_id": active_window["pair_id"],
+                                "approach_dir": active_window["approach_dir"],
+                                "target_q": active_window["target_q"].tolist(),
+                                "start": int(active_window["start"]),
+                                "end": int(end_idx),
+                            }
+                        )
+                    active_window = None
+                while (
+                    active_window is None
+                    and win_cursor < len(timed_windows)
+                    and elapsed >= timed_windows[win_cursor]["t_end"]
+                ):
+                    win_cursor += 1
+                if (
+                    active_window is None
+                    and win_cursor < len(timed_windows)
+                    and elapsed >= timed_windows[win_cursor]["t_start"]
+                ):
+                    active_window = dict(timed_windows[win_cursor], start=recorder.num_samples)
+                    win_cursor += 1
+
+            if elapsed >= duration_s:
+                break
+            time.sleep(min(period_s, duration_s - elapsed))
+
+        if active_window is not None:
+            end_idx = recorder.num_samples
+            if end_idx > active_window["start"]:
+                window_marks.append(
+                    {
+                        "pair_id": active_window["pair_id"],
+                        "approach_dir": active_window["approach_dir"],
+                        "target_q": active_window["target_q"].tolist(),
+                        "start": int(active_window["start"]),
+                        "end": int(end_idx),
+                    }
+                )
+        n_motion = recorder.num_samples
+
+    total_samples = recorder.num_samples
+    segments: list[dict[str, Any]] = []
+    if window_marks:
+        for i, mark in enumerate(window_marks, start=1):
+            segments.append(
+                {
+                    "id": i,
+                    "role": "dwell",
+                    "pair_id": mark["pair_id"],
+                    "approach_dir": mark["approach_dir"],
+                    "target_q": mark["target_q"],
+                    "start": mark["start"],
+                    "end": mark["end"],
+                    "contiguous_start": 0,
+                    "usable": True,
+                }
+            )
+    elif base_segments is not None:
+        for seg in base_segments:
+            copied = dict(seg)
+            copied["start"] = min(int(copied["start"]) + leadin_end_idx, n_motion)
+            copied["end"] = min(int(copied["end"]) + leadin_end_idx, n_motion)
+            if copied["end"] > copied["start"]:
+                segments.append(copied)
+    else:
+        if leadin_end_idx > 0:
+            segments.append(
+                {
+                    "id": 1,
+                    "role": "leadin",
+                    "start": 0,
+                    "end": leadin_end_idx,
+                    "contiguous_start": 0,
+                    "usable": False,
+                }
+            )
+        segments.append(
+            {
+                "id": len(segments) + 1,
+                "role": str(meta.get("role", "excitation")),
+                "start": leadin_end_idx,
+                "end": n_motion,
+                "contiguous_start": 0,
+                "usable": True,
+            }
+        )
+
+    if total_samples > n_motion:
+        segments.append(
+            {
+                "id": len(segments) + 1,
+                "role": "stop",
+                "start": n_motion,
+                "end": total_samples,
+                "contiguous_start": 0,
+                "usable": False,
+            }
+        )
+
+    run_meta = dict(meta)
+    run_meta.update(
+        {
+            "source": "sim" if client.sim else "real",
+            "profile": rb.robot_model if "profile" not in run_meta else run_meta["profile"],
+            "robot_model": rb.robot_model,
+            "stiffness": stiffness.tolist(),
+            "damping": damping.tolist(),
+            "compensate_coriolis": bool(compensate_coriolis),
+            "friction": None,
+            "velocity_scale": float(velocity_scale),
+            "accel_scale": float(accel_scale),
+        }
+    )
+    run_data = recorder.to_run_data(run_meta, segments, require_finished=True)
+    save_run(run_dir, run_data, overwrite=overwrite)
+    cont_ok = bool(run_data.meta.get("continuity_ok", False))
+    tag = "OK" if cont_ok else "WARN: CLOCK GAPS"
+    print(
+        f"  [{tag}] Saved {run_dir} ({run_data.num_samples} samples, "
+        f"continuity_ok={cont_ok}, blocks={run_data.meta.get('contiguous_blocks')})"
+    )
+    return True
+
+
+def run_acquisition_campaign(
+    client: FrankaClient,
+    config: CampaignConfig,
+    *,
+    confirm_fn: Callable[[str], bool] = default_interactive_confirm,
+) -> CampaignResult:
+    """Execute requested torque-mode acquisition stages with explicit per-stage approval.
+
+    On any stage failure, abort immediately without calling `recover_from_errors()`
+    so the operator retains full control over inspection and recovery.
+    """
+    from franka_twin.sim.dynamics import RigidBodyModel
+
+    profile = config.profile
+    tool_box, bare_flange = resolve_tool_geometry(profile)
+    rb = RigidBodyModel(profile.robot_model, tool_collision_box_m=tool_box)  # type: ignore[arg-type]
+    lower, upper = get_joint_limits(profile.robot_model)  # type: ignore[arg-type]
+    desk_load_mode: DeskLoadMode = profile.desk_load_mode  # type: ignore[assignment]
+    is_bare_load = (
+        (profile.name == "bare") if config.load_state == "auto" else (config.load_state == "bare")
+    )
+
+    session_dir = Path(config.session_dir)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    result = CampaignResult(session_dir=session_dir)
+
+    kp_hold = DEFAULT_JOINT_STIFFNESS.copy()
+    kd_hold = DEFAULT_JOINT_DAMPING.copy()
+    kp_step = DEFAULT_JOINT_STIFFNESS * 0.25
+    kd_step = DEFAULT_JOINT_DAMPING * 0.5
+
+    for stage in config.stages:
+        if stage == "ready":
+            snap = _check_prestage_robot(client, desk_load_mode)
+            summary = _format_stage_summary(
+                stage_label="ready (pure-torque quintic move to profile ready_rad)",
+                run_path=None,
+                snap=snap,
+                extra_lines=[
+                    f"Target q (deg): {np.round(np.rad2deg(profile.ready_rad), 2).tolist()}",
+                    f"Duration: {config.ready_duration_s:.2f} s",
+                ],
+            )
+            if not confirm_fn(summary):
+                result.skipped_stages.append("ready")
+                continue
+            client.move_joints_torque(
+                profile.ready_rad,
+                duration_s=config.ready_duration_s,
+                preflight_check=True,
+                tool_collision_box_m=tool_box,
+                bare_flange=bare_flange,
+                desk_load_mode=desk_load_mode,
+                velocity_scale=config.velocity_scale,
+                accel_scale=config.accel_scale,
+            )
+            result.executed_stages.append("ready")
+
+        elif stage == "step":
+            step_cfg = profile.raw.get("latency_step", {})
+            default_joints = tuple(int(j) for j in step_cfg.get("joint_indices", range(7)))
+            joints = config.step_joints if config.step_joints is not None else default_joints
+            amps = step_cfg.get("step_torque_Nm", [3.0, 3.0, 3.0, 3.0, 1.5, 1.5, 1.0])
+            baseline_s = float(step_cfg.get("baseline_s", 0.5))
+            step_duration_s = float(step_cfg.get("step_duration_s", 0.15))
+
+            any_executed = False
+            for j in joints:
+                if not 0 <= j < 7:
+                    raise ValueError(f"Step joint index out of range: {j}")
+                for pol in config.step_polarities:
+                    snap_step = _ensure_at_ready(client, config, tool_box, bare_flange)
+                    torque_nm = float(pol) * abs(float(amps[j]))
+                    t_s, tau_ff = build_safe_step_profile(
+                        j,
+                        torque_nm,
+                        baseline_s=baseline_s,
+                        step_duration_s=step_duration_s,
+                    )
+                    q_hold = np.repeat(snap_step.q[None, :], len(t_s), axis=0)
+                    dq_zero = np.zeros_like(q_hold)
+                    pol_tag = "pos" if pol > 0 else "neg"
+                    run_name = f"step_j{j + 1}_{pol_tag}"
+                    run_dir = session_dir / "steps" / run_name
+                    meta = {
+                        "experiment_id": run_name,
+                        "profile": profile.name,
+                        "split": "training",
+                        "role": "step",
+                        "joint_index": int(j),
+                        "step_torque_nm": torque_nm,
+                        "closed_loop_hold": True,
+                        "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+                    }
+                    ok = _stream_trajectory_run(
+                        client,
+                        rb=rb,
+                        run_dir=run_dir,
+                        t_grid=t_s,
+                        q_traj=q_hold,
+                        dq_traj=dq_zero,
+                        ddq_traj=None,
+                        tau_ff_traj=tau_ff,
+                        stiffness=kp_step,
+                        damping=kd_step,
+                        compensate_coriolis=False,
+                        desk_load_mode=desk_load_mode,
+                        velocity_scale=config.velocity_scale,
+                        accel_scale=config.accel_scale,
+                        period_s=config.step_period_s,
+                        meta=meta,
+                        overwrite=config.overwrite,
+                        stage_label=f"step ({run_name}, tau_ff={torque_nm:+.2f} N*m)",
+                        confirm_fn=confirm_fn,
+                    )
+                    if not ok:
+                        result.skipped_stages.append(run_name)
+                        continue
+                    any_executed = True
+                    result.saved_runs[run_name] = str(run_dir)
+                    # Canonical alias expected by `franka-twin calibrate`.
+                    if j == 3 and pol == 1:
+                        canonical_dir = session_dir / "step_j4"
+                        from franka_twin.core.run import load_run
+
+                        save_run(canonical_dir, load_run(run_dir, strict=True), overwrite=config.overwrite)
+                        result.saved_runs["step_j4"] = str(canonical_dir)
+            if any_executed:
+                result.executed_stages.append("step")
+
+        elif stage == "dwells":
+            dwell_src = config.dwell_profile if config.dwell_profile is not None else profile
+            raw_dwells = dwell_src.raw.get("dwell_poses_deg", [])
+            dwell_poses_deg = np.asarray(raw_dwells, dtype=np.float64)
+            if dwell_poses_deg.ndim != 2 or dwell_poses_deg.shape[1] != 7 or len(dwell_poses_deg) == 0:
+                raise ValueError(
+                    f"Profile {dwell_src.name!r} has no dwell_poses_deg. "
+                    "Pass --dwell-profile configs/dm4310_d435i.yaml when running bare dwells."
+                )
+            snap_dwell = _ensure_at_ready(client, config, tool_box, bare_flange)
+            t_d, q_d, dq_d, ddq_d, windows = _build_dwell_schedule(
+                profile.ready_rad,
+                dwell_poses_deg,
+                q_start=snap_dwell.q,
+                lower=lower,
+                upper=upper,
+                approach_offset_rad=config.dwell_approach_offset_rad,
+                transition_s=config.dwell_transition_s,
+                approach_s=config.dwell_approach_s,
+                settle_s=config.dwell_settle_s,
+                hold_s=config.dwell_hold_s,
+            )
+            run_name = "bare_dwells" if is_bare_load else "loaded_dwells"
+            run_dir = session_dir / run_name
+            meta = {
+                "experiment_id": run_name,
+                "profile": profile.name,
+                "split": "training",
+                "role": "dwells",
+                "loaded": not is_bare_load,
+                "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+            }
+            ok = _stream_trajectory_run(
+                client,
+                rb=rb,
+                run_dir=run_dir,
+                t_grid=t_d,
+                q_traj=q_d,
+                dq_traj=dq_d,
+                ddq_traj=ddq_d,
+                tau_ff_traj=None,
+                stiffness=kp_hold,
+                damping=kd_hold,
+                compensate_coriolis=False,
+                desk_load_mode=desk_load_mode,
+                velocity_scale=config.velocity_scale,
+                accel_scale=config.accel_scale,
+                period_s=config.stream_period_s,
+                meta=meta,
+                overwrite=config.overwrite,
+                stage_label=f"dwells ({run_name}, {len(dwell_poses_deg)} poses x +/-1)",
+                confirm_fn=confirm_fn,
+                timed_windows=windows,
+                extra_summary=[
+                    f"Total duration: {t_d[-1]:.1f} s ({len(windows)} timed hold windows)"
+                ],
+            )
+            if ok:
+                result.executed_stages.append("dwells")
+                result.saved_runs[run_name] = str(run_dir)
+            else:
+                result.skipped_stages.append("dwells")
+
+        elif stage == "fourier":
+            splits = profile.raw.get("fourier", {}).get("splits") or list(_DEFAULT_FOURIER_SPLITS)
+            any_executed = False
+            for idx, sp in enumerate(splits):
+                name = str(sp["name"])
+                split_tag = str(sp.get("split", "training"))
+                role_tag = str(sp.get("role", "train"))
+                stretch = float(sp.get("stretch", 1.0))
+                duration_s = float(config.fourier_base_duration_s * max(0.75, stretch))
+                _ensure_at_ready(client, config, tool_box, bare_flange)
+                t_f, q_f, dq_f, ddq_f = build_fourier_trajectory(
+                    profile.ready_rad,
+                    duration_s=duration_s,
+                    amplitude=config.fourier_amplitude_rad,
+                    seed=101 + idx,
+                    lower_limits=lower + 0.05,
+                    upper_limits=upper - 0.05,
+                )
+                run_dir = session_dir / name
+                meta = {
+                    "experiment_id": name,
+                    "profile": profile.name,
+                    "split": split_tag,
+                    "role": role_tag,
+                    "amplitude_rad": float(config.fourier_amplitude_rad),
+                    "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+                }
+                ok = _stream_trajectory_run(
+                    client,
+                    rb=rb,
+                    run_dir=run_dir,
+                    t_grid=t_f,
+                    q_traj=q_f,
+                    dq_traj=dq_f,
+                    ddq_traj=ddq_f,
+                    tau_ff_traj=None,
+                    stiffness=kp_hold,
+                    damping=kd_hold,
+                    compensate_coriolis=False,
+                    desk_load_mode=desk_load_mode,
+                    velocity_scale=config.velocity_scale,
+                    accel_scale=config.accel_scale,
+                    period_s=config.stream_period_s,
+                    meta=meta,
+                    overwrite=config.overwrite,
+                    stage_label=f"fourier ({name}, split={split_tag}, role={role_tag})",
+                    confirm_fn=confirm_fn,
+                )
+                if ok:
+                    any_executed = True
+                    result.saved_runs[name] = str(run_dir)
+                else:
+                    result.skipped_stages.append(name)
+            if any_executed:
+                result.executed_stages.append("fourier")
+
+        elif stage == "wrist":
+            from franka_twin.ident.payload import build_inertia_wrist_trajectory
+
+            any_executed = False
+            for name, split_tag, seed in (
+                ("inertia_wrist_train", "training", 201),
+                ("inertia_wrist_val", "validation", 202),
+            ):
+                _ensure_at_ready(client, config, tool_box, bare_flange)
+                t_w, q_w, dq_w, ddq_w = build_inertia_wrist_trajectory(
+                    profile.ready_rad,
+                    duration_s=config.wrist_duration_s,
+                    seed=seed,
+                    lower_limits=lower + 0.05,
+                    upper_limits=upper - 0.05,
+                )
+                # Respect configured velocity_scale / accel_scale by scaling excursion around ready_rad.
+                vel_lim, acc_lim = get_kinematic_limits(rb.robot_model)
+                v_ratio = float(np.max(np.abs(dq_w) / (vel_lim * config.velocity_scale)))
+                a_ratio = float(np.max(np.abs(ddq_w) / (acc_lim * config.accel_scale)))
+                peak_ratio = max(v_ratio, a_ratio)
+                if peak_ratio > 1.0:
+                    alpha = 0.95 / peak_ratio
+                    q_w = profile.ready_rad + alpha * (q_w - profile.ready_rad)
+                    dq_w = alpha * dq_w
+                    ddq_w = alpha * ddq_w
+                run_dir = session_dir / name
+                meta = {
+                    "experiment_id": name,
+                    "profile": profile.name,
+                    "split": split_tag,
+                    "role": "inertia_wrist",
+                    "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+                }
+                ok = _stream_trajectory_run(
+                    client,
+                    rb=rb,
+                    run_dir=run_dir,
+                    t_grid=t_w,
+                    q_traj=q_w,
+                    dq_traj=dq_w,
+                    ddq_traj=ddq_w,
+                    tau_ff_traj=None,
+                    stiffness=kp_hold,
+                    damping=kd_hold,
+                    compensate_coriolis=False,
+                    desk_load_mode=desk_load_mode,
+                    velocity_scale=config.velocity_scale,
+                    accel_scale=config.accel_scale,
+                    period_s=config.stream_period_s,
+                    meta=meta,
+                    overwrite=config.overwrite,
+                    stage_label=f"wrist ({name}, duration={config.wrist_duration_s:.1f} s)",
+                    confirm_fn=confirm_fn,
+                )
+                if ok:
+                    any_executed = True
+                    result.saved_runs[name] = str(run_dir)
+                else:
+                    result.skipped_stages.append(name)
+            if any_executed:
+                result.executed_stages.append("wrist")
+
+        elif stage == "chirp":
+            snap_chirp = _ensure_at_ready(client, config, tool_box, bare_flange)
+            t_c, tau_ff = build_chirp_torque_profile(
+                config.chirp_joint_index,
+                amplitude_nm=config.chirp_amplitude_nm,
+                duration_s=config.chirp_duration_s,
+            )
+            q_hold = np.repeat(snap_chirp.q[None, :], len(t_c), axis=0)
+            dq_zero = np.zeros_like(q_hold)
+            run_name = "chirp_j4" if config.chirp_joint_index == 3 else f"chirp_j{config.chirp_joint_index + 1}"
+            run_dir = session_dir / run_name
+            meta = {
+                "experiment_id": run_name,
+                "profile": profile.name,
+                "split": "training",
+                "role": "chirp",
+                "joint_index": int(config.chirp_joint_index),
+                "amplitude_nm": float(config.chirp_amplitude_nm),
+                "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+            }
+            ok = _stream_trajectory_run(
+                client,
+                rb=rb,
+                run_dir=run_dir,
+                t_grid=t_c,
+                q_traj=q_hold,
+                dq_traj=dq_zero,
+                ddq_traj=None,
+                tau_ff_traj=tau_ff,
+                stiffness=kp_step,
+                damping=kd_step,
+                compensate_coriolis=False,
+                desk_load_mode=desk_load_mode,
+                velocity_scale=config.velocity_scale,
+                accel_scale=config.accel_scale,
+                period_s=config.step_period_s,
+                meta=meta,
+                overwrite=config.overwrite,
+                stage_label=f"chirp ({run_name}, amp={config.chirp_amplitude_nm:.2f} N*m)",
+                confirm_fn=confirm_fn,
+            )
+            if ok:
+                result.executed_stages.append("chirp")
+                result.saved_runs[run_name] = str(run_dir)
+            else:
+                result.skipped_stages.append("chirp")
+
+    manifest_path = session_dir / "campaign_manifest.json"
+    manifest = {
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "profile": profile.name,
+        "robot_model": profile.robot_model,
+        "load_state": "bare" if is_bare_load else "loaded",
+        "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
+        "velocity_scale": float(config.velocity_scale),
+        "accel_scale": float(config.accel_scale),
+        "executed_stages": result.executed_stages,
+        "skipped_stages": result.skipped_stages,
+        "saved_runs": result.saved_runs,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return CampaignResult(
+        session_dir=result.session_dir,
+        executed_stages=result.executed_stages,
+        skipped_stages=result.skipped_stages,
+        saved_runs=result.saved_runs,
+        manifest_path=manifest_path,
+    )
