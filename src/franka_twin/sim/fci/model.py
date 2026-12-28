@@ -17,6 +17,8 @@ from franka_twin.robot.runtime import CalibratedParameters
 from franka_twin.robot.safety import PayloadSpec
 from franka_twin.sim.plant import PlantConfig
 
+logger = logging.getLogger(__name__)
+
 
 def panda_config(
     mjcf: Path | None = None, params: Path | None = None, *, register_payload: bool = True
@@ -28,7 +30,7 @@ def panda_config(
     if not isinstance(data, dict) or data.get("robot_model") != "panda":
         raise ValueError("Expected a Panda calibrated_params.json")
     for warning in data.get("warnings", []):
-        logging.warning("Calibration: %s", warning)
+        logger.warning("Calibration: %s", warning)
     try:
         load = data["payload"]
         payload = (

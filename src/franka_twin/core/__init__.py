@@ -24,6 +24,14 @@ from franka_twin.core.run import (
     save_run,
     validate_run,
 )
+from franka_twin.core.term import (
+    configure_logging,
+    fmt_duration,
+    print_joint_table,
+    print_kv_panel,
+    print_next_steps,
+    print_status_table,
+)
 
 __all__ = [
     "DATASET_PATHS",
@@ -40,10 +48,16 @@ __all__ = [
     "RunValidationReport",
     "check_profile_wheel_compatibility",
     "check_run_continuity",
+    "configure_logging",
     "detect_installed_franky_server_version",
+    "fmt_duration",
     "is_run_dir",
     "load_profile",
     "load_run",
+    "print_joint_table",
+    "print_kv_panel",
+    "print_next_steps",
+    "print_status_table",
     "save_run",
     "validate_run",
 ]

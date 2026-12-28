@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Sequence
 from pathlib import Path
+from shlex import quote
 
 from franka_twin import __version__
+from franka_twin.core import (
+    configure_logging,
+    fmt_duration,
+    print_joint_table,
+    print_kv_panel,
+    print_next_steps,
+    print_status_table,
+)
 from franka_twin.ident.friction import FRICTION_MODELS
+
+logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -16,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Zero-ROS Franka actuator identification & MuJoCo digital twin (powered by franky).",
     )
     parser.add_argument("--version", action="version", version=f"franka-twin {__version__}")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show debug diagnostics.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_fci = sub.add_parser("panda-server", help="Run the local lockstep Panda FCI v5 simulator.")
@@ -237,28 +250,32 @@ def _cmd_doctor(
     from franka_twin.core.profile import detect_installed_franky_server_version
     from franka_twin.robot.safety import assert_loopback_host
 
-    print(f"franka-twin {__version__}")
+    checks = []
     for pkg in ("franky", "mujoco", "numpy", "scipy", "h5py", "torch", "cv2", "pyrealsense2"):
         try:
             mod = importlib.import_module(pkg)
             loc = getattr(mod, "__file__", "installed")
-            print(f"  [OK] {pkg}: {loc}")
+            logger.debug("%s loaded from %s", pkg, loc)
+            checks.append((pkg, "OK", str(getattr(mod, "__version__", "Installed"))))
         except ImportError:
-            print(f"  [--] {pkg}: not installed (optional extra or missing)")
+            checks.append((pkg, "Missing", "Optional extra or missing package"))
 
     dist_ver, srv_ver = detect_installed_franky_server_version()
-    print(f"  [WHEEL] franky-control={dist_ver or 'missing'} (server_version={srv_ver})")
-    print(f"  [RT] {_check_realtime_kernel()}")
+    checks.append(("franky-control", dist_ver or "missing", f"server_version={srv_ver}"))
+    checks.append(("RT kernel", "Info", _check_realtime_kernel()))
+    print_status_table(
+        f"franka-twin {__version__} · Doctor", ("Check", "Status", "Details"), checks
+    )
 
     if host:
         if sim:
             try:
                 assert_loopback_host(host)
             except ValueError as exc:
-                print(f"  [REJECTED] {exc}")
+                logger.error(f"  [REJECTED] {exc}")
                 return 2
         elif not approve_collision_behavior:
-            print(
+            logger.error(
                 "  [REFUSED] Connecting to real hardware via franky.Robot(host) writes default "
                 "collision thresholds. Re-run with explicit --approve-collision-behavior only "
                 "when authorized on site."
@@ -275,13 +292,20 @@ def _cmd_doctor(
                 allow_collision_behavior_write=approve_collision_behavior,
             )
             snap = client.read_snapshot()
-            print(
-                f"  [ROBOT] host={host} mode={snap.robot_mode} has_errors={snap.has_errors} "
-                f"errors={snap.current_errors} "
-                f"m_ee={snap.m_ee:.4f} m_load={snap.m_load:.4f} m_total={snap.m_total:.4f} kg"
+            print_kv_panel(
+                "Robot snapshot",
+                [
+                    ("Host", host),
+                    ("Mode", str(snap.robot_mode)),
+                    ("Has errors", str(snap.has_errors)),
+                    ("Errors", str(snap.current_errors)),
+                    ("m_ee", f"{snap.m_ee:.4f} kg"),
+                    ("m_load", f"{snap.m_load:.4f} kg"),
+                    ("m_total", f"{snap.m_total:.4f} kg"),
+                ],
             )
         except Exception as exc:
-            print(f"  [WARN] host={host} connection failed: {exc}")
+            logger.warning("host=%s connection failed: %s", host, exc)
             return 1
     return 0
 
@@ -321,29 +345,46 @@ def _cmd_collect(
     from franka_twin.sim import RigidBodyModel
 
     profile = load_profile(profile_path)
-    target_host = host_override if host_override is not None else ("" if sim else profile.robot_host)
+    target_host = (
+        host_override if host_override is not None else ("" if sim else profile.robot_host)
+    )
 
     if sim:
         try:
             assert_loopback_host(target_host)
         except ValueError as exc:
-            print(f"[REJECTED] --sim requires explicit loopback --host: {exc}")
+            logger.error(f"[REJECTED] --sim requires explicit loopback --host: {exc}")
             return 2
 
     compat_ok, compat_msg = check_profile_wheel_compatibility(profile)
-    print(f"Profile: {profile.name} ({profile.robot_model}, server_v{profile.server_version}, {profile.control_mode})")
-    print(f"Wheel compatibility: {'OK' if compat_ok else 'MISMATCH'} — {compat_msg}")
+    print_kv_panel(
+        "Collect",
+        [
+            (
+                "Profile",
+                f"{profile.name} ({profile.robot_model}, server_v{profile.server_version})",
+            ),
+            ("Control", profile.control_mode),
+            ("Mode", ("Simulation" if sim else "Live") if execute else "Dry-run"),
+        ],
+    )
+    columns = ("Check", "Status", "Details")
+    checks = [("Wheel compatibility", "OK" if compat_ok else "MISMATCH", compat_msg)]
     if not compat_ok and execute:
-        print("[REJECTED] Refusing to execute with incompatible wheel/profile.")
+        print_status_table("Preflight", columns, checks)
+        logger.error("[REJECTED] Refusing to execute with incompatible wheel/profile.")
         return 2
 
     tool_box_raw = profile.raw.get("fallback_collision_box_m")
     tool_box = tuple(float(v) for v in tool_box_raw) if tool_box_raw is not None else None
     rb = RigidBodyModel(profile.robot_model, tool_collision_box_m=tool_box)  # type: ignore[arg-type]
     colliding, contacts = rb.check_self_collision(profile.ready_rad)
-    print(
-        f"Ready pose self-collision check (tool_box={tool_box}): "
-        f"{'COLLISION' if colliding else 'CLEAR'} ({len(contacts)} contacts)"
+    checks.append(
+        (
+            "Ready self-collision",
+            "COLLISION" if colliding else "CLEAR",
+            f"{len(contacts)} contacts, tool_box={tool_box}",
+        )
     )
 
     step_cfg = profile.raw.get("latency_step", {})
@@ -355,7 +396,15 @@ def _cmd_collect(
             baseline_s=float(step_cfg.get("baseline_s", 0.5)),
             step_duration_s=float(step_cfg.get("step_duration_s", 0.15)),
         )
-        print(f"Safe torque-step template: {len(t_step)} samples ({t_step[-1]:.3f} s), axes={step_cfg.get('joint_indices')}")
+        checks.append(
+            (
+                "Torque-step template",
+                "OK",
+                f"{len(t_step)} samples ({fmt_duration(t_step[-1])}), axes={step_cfg.get('joint_indices')}",
+            )
+        )
+    else:
+        checks.append(("Torque-step template", "Skipped", "Disabled in profile"))
 
     lower, upper = get_joint_limits(profile.robot_model)
     _, q_f, dq_f, ddq_f = build_fourier_trajectory(
@@ -367,24 +416,32 @@ def _cmd_collect(
     )
     # Full dense stride=1 trajectory safety check (limits + arm & tool self-collision).
     traj_ok, traj_issues = rb.check_trajectory_safety(q_f, dq_f, ddq_f, stride=1, margin_rad=0.02)
-    print(
-        f"Fourier dense preflight (stride=1, n={len(q_f)}): "
-        f"{'OK' if traj_ok else f'REJECTED ({len(traj_issues)} issues: {traj_issues[:3]})'}, "
-        f"max_|dq|={np.max(np.abs(dq_f)):.3f} rad/s"
-    )
+    details = f"stride=1, n={len(q_f)}, max |dq|={np.max(np.abs(dq_f)):.3f} rad/s"
+    if not traj_ok:
+        details += f", {len(traj_issues)} issues: {traj_issues[:3]}"
+    checks.append(("Fourier dense", "OK" if traj_ok else "REJECTED", details))
+    print_status_table("Preflight", columns, checks)
 
     if not execute:
         print("Dry-run preflight complete. No robot connection was attempted.")
+        print_next_steps(
+            [
+                ("Check environment", f"uv run franka-twin doctor --model {profile.robot_model}"),
+                ("Review options", "uv run franka-twin collect --help"),
+            ]
+        )
         return 0 if (compat_ok and not colliding and traj_ok) else 1
 
     if not session:
-        print("[REJECTED] --execute requires --session <output_dir>.")
+        logger.error("[REJECTED] --execute requires --session <output_dir>.")
         return 2
     if yes and not sim:
-        print("[REFUSED] --yes is forbidden on live hardware; interactive confirmation is mandatory.")
+        logger.error(
+            "[REFUSED] --yes is forbidden on live hardware; interactive confirmation is mandatory."
+        )
         return 2
     if not sim and not approve_collision_behavior:
-        print(
+        logger.error(
             "[REFUSED] Live execution requires explicit --approve-collision-behavior and "
             "on-site SOP sign-off (see docs/real-robot-sop.md)."
         )
@@ -392,7 +449,7 @@ def _cmd_collect(
     if not sim:
         rt_status = _check_realtime_kernel()
         if rt_status != "PREEMPT_RT enabled (1)":
-            print(f"[REFUSED] Live execution requires PREEMPT_RT kernel ({rt_status}).")
+            logger.error(f"[REFUSED] Live execution requires PREEMPT_RT kernel ({rt_status}).")
             return 2
 
     expanded_stages = ALL_CAMPAIGN_STAGES if "all" in stages else tuple(stages)
@@ -417,10 +474,23 @@ def _cmd_collect(
     )
     confirm_fn = (lambda _summary: True) if (yes and sim) else default_interactive_confirm
     res = run_acquisition_campaign(client, cfg, confirm_fn=confirm_fn)
-    print(f"Campaign complete -> {res.session_dir}")
-    print(f"  Executed stages: {res.executed_stages}")
-    print(f"  Skipped stages:  {res.skipped_stages}")
-    print(f"  Manifest:        {res.manifest_path}")
+    print_kv_panel(
+        "Campaign complete",
+        [
+            ("Session", str(res.session_dir)),
+            ("Executed stages", ", ".join(res.executed_stages) or "—"),
+            ("Skipped stages", ", ".join(res.skipped_stages) or "—"),
+            ("Manifest", str(res.manifest_path)),
+        ],
+    )
+    print_next_steps(
+        [
+            (
+                "Calibrate",
+                f"uv run franka-twin calibrate --session {quote(str(res.session_dir))} --output outputs/calibration",
+            )
+        ]
+    )
     return 0
 
 
@@ -442,27 +512,61 @@ def _cmd_calibrate(
         full_inertia=full_inertia,
         generate_plots=not no_plot,
     )
-    winner = report["selected_model"]
-    test_w = report["test_final"][winner]
-    print(f"Offline calibration completed -> {report['output_dir']}")
-    print(f"  Latency: delay_steps={report['delay_steps']} ({report['latency']})")
-    if report["payload"] is not None:
-        p = report["payload"]
-        print(
-            f"  Payload: m={p['mass_kg']:.4f} kg, heldout_rms={p['heldout_gravity_rms_nm']:.4f} N*m, "
-            f"inertia_source={p['inertia_source']}"
-        )
-    else:
-        print("  Payload: NONE (bare-arm offline model)")
-    print(
-        f"  Selected model (on val_select): {winner} | "
-        f"test_final L1 all_7={test_w['l1']['rmse_nm']['all_7']:.4f} N*m"
-    )
-    for warn_msg in report.get("warnings", []):
-        print(f"  [WARNING] {warn_msg}")
-    if report["figures"]:
-        print(f"  Figures: {', '.join(report['figures'])}")
+    _show_calibration(report, "Offline calibration")
     return 0
+
+
+def _show_report(
+    title: str, rows: list[tuple[str, str]], path: Path, figures: Sequence[str] = ()
+) -> None:
+    if figures:
+        rows.append(("Figures", ", ".join(figures)))
+    print_kv_panel(title, rows)
+    print_next_steps([("View report", f"python -m json.tool {quote(str(path))}")])
+
+
+def _show_calibration(report: dict, title: str) -> None:
+    winner = report["selected_model"]
+    test = report["test_final"]
+    rows = [
+        ("Output", str(report["output_dir"])),
+        (
+            "Latency",
+            f"{report['delay_steps']} ticks, momentum (20 ticks)={report['latency']['momentum_20tick']['best_lag']}",
+        ),
+    ]
+    p = report["payload"]
+    if p is None:
+        rows.append(("Payload", "None (bare arm)"))
+    else:
+        rows.append(
+            (
+                "Payload",
+                f"{p['mass_kg']:.4f} kg, held-out RMS {p['heldout_gravity_rms_nm']:.4f} N·m",
+            )
+        )
+        rows.append(
+            ("Inertia", f"{p['inertia_source']} (accepted={p['dynamic_inertia_accepted']})")
+        )
+    if ie := report["inertia_excitability"]:
+        gain = ie["sigma_min_gain"]
+        gain_text = "—" if gain is None else f"{gain:.2f}x"
+        rows.append(
+            (
+                "Wrist gain",
+                f"{gain_text} (Fourier={ie['fourier_sigma_min']:.4e}, wrist={ie['wrist_sigma_min']:.4e})",
+            )
+        )
+    rows.append(("Selected model", f"{winner} (val_select)"))
+    error = f"{test[winner]['l1']['rmse_nm']['all_7']:.4f} N·m"
+    if "M0" in test and winner != "M0":
+        error += f" (M0={test['M0']['l1']['rmse_nm']['all_7']:.4f} N·m)"
+    rows.append(("Test L1 RMSE", error))
+    for warning in report.get("warnings", []):
+        logger.warning("%s", warning)
+    _show_report(
+        title, rows, Path(report["output_dir"]) / "calibration_report.json", report["figures"]
+    )
 
 
 def _run_m1_summary(output: Path, delay: int, seed: int, no_plot: bool, no_save_runs: bool) -> None:
@@ -481,27 +585,32 @@ def _run_m1_summary(output: Path, delay: int, seed: int, no_plot: bool, no_save_
     mom_noisy = summary["momentum_noisy"]
     chirp_clean = summary["chirp_clean"]
     chirp_noisy = summary["chirp_noisy"]
-    print(f"M1 offline experiment completed -> {summary['output_dir']}")
-    print(
-        f"  Step 7-axis (+/-): consensus={step_sum['consensus_delay_steps']} "
-        f"(valid {step_sum['valid_count']}/{step_sum['total_count']}, truth={delay})"
+    faults = summary["fault_rejections"]
+    _show_report(
+        "M1 offline experiment",
+        [
+            ("Output", str(summary["output_dir"])),
+            (
+                "Step (7 axes)",
+                f"consensus={step_sum['consensus_delay_steps']} "
+                f"(valid {step_sum['valid_count']}/{step_sum['total_count']}, truth={delay})",
+            ),
+            ("Lag sweep (0..10)", f"{lag_sweep['exact_matches']}/{lag_sweep['total']} exact"),
+            (
+                "Momentum",
+                f"clean={mom_clean['best_lag']} (ambiguous={mom_clean['is_ambiguous']}), "
+                f"noisy={mom_noisy['best_lag']} (ambiguous={mom_noisy['is_ambiguous']})",
+            ),
+            (
+                "Chirp FRF (ZOH)",
+                f"clean={chirp_clean['delay_steps']} ({chirp_clean['zoh_corrected_delay_ms']:.3f} ms), "
+                f"noisy={chirp_noisy['delay_steps']} ({chirp_noisy['zoh_corrected_delay_ms']:.3f} ms)",
+            ),
+            ("Fault rejections", f"{sum(faults.values())}/{len(faults)}"),
+        ],
+        output / "summary.json",
+        summary["figures"],
     )
-    print(f"  Step lag sweep (0..10): {lag_sweep['exact_matches']}/{lag_sweep['total']} exact")
-    print(
-        f"  Momentum balance: clean={mom_clean['best_lag']} (ambig={mom_clean['is_ambiguous']}), "
-        f"noisy={mom_noisy['best_lag']} (ambig={mom_noisy['is_ambiguous']})"
-    )
-    print(
-        f"  Chirp FRF (ZOH-corrected): clean={chirp_clean['delay_steps']} "
-        f"({chirp_clean['zoh_corrected_delay_ms']:.3f} ms), "
-        f"noisy={chirp_noisy['delay_steps']} ({chirp_noisy['zoh_corrected_delay_ms']:.3f} ms)"
-    )
-    print(
-        f"  Fault rejections: {sum(summary['fault_rejections'].values())}/"
-        f"{len(summary['fault_rejections'])} rejected"
-    )
-    if summary["figures"]:
-        print(f"  Figures: {', '.join(summary['figures'])}")
 
 
 def _run_m2_summary(output: Path, delay: int, seed: int, no_plot: bool) -> None:
@@ -509,7 +618,9 @@ def _run_m2_summary(output: Path, delay: int, seed: int, no_plot: bool) -> None:
     from franka_twin.sim.synthetic import generate_m2_calibration_session
 
     session_dir = output / "session"
-    generate_m2_calibration_session(session_dir, delay_steps=delay, true_friction_model="M3", seed=seed)
+    generate_m2_calibration_session(
+        session_dir, delay_steps=delay, true_friction_model="M3", seed=seed
+    )
     report = run_offline_calibration(
         session_dir,
         output,
@@ -518,27 +629,7 @@ def _run_m2_summary(output: Path, delay: int, seed: int, no_plot: bool) -> None:
         full_inertia=True,
         generate_plots=not no_plot,
     )
-    winner = report["selected_model"]
-    p = report["payload"]
-    print(f"M2 offline calibration completed -> {report['output_dir']}")
-    print(f"  Delay: {report['delay_steps']} ticks | momentum_20tick={report['latency']['momentum_20tick']['best_lag']}")
-    print(
-        f"  Payload: m={p['mass_kg']:.4f} kg, heldout_rms={p['heldout_gravity_rms_nm']:.4f} N*m, "
-        f"inertia_source={p['inertia_source']} (accepted={p['dynamic_inertia_accepted']})"
-    )
-    if report["inertia_excitability"]:
-        ie = report["inertia_excitability"]
-        print(
-            f"  Inertia wrist gain: sigma_min {ie['sigma_min_gain']:.2f}x "
-            f"(Fourier={ie['fourier_sigma_min']:.4e}, Wrist={ie['wrist_sigma_min']:.4e})"
-        )
-    print(
-        f"  Selected model (val_select): {winner} | "
-        f"test_final L1={report['test_final'][winner]['l1']['rmse_nm']['all_7']:.4f} N*m "
-        f"(vs M0={report['test_final']['M0']['l1']['rmse_nm']['all_7']:.4f} N*m)"
-    )
-    if report["figures"]:
-        print(f"  Figures: {', '.join(report['figures'])}")
+    _show_calibration(report, "M2 offline calibration")
 
 
 def _load_poses_file(path: str | Path) -> "object":
@@ -555,7 +646,9 @@ def _load_poses_file(path: str | Path) -> "object":
             return np.asarray(raw["poses_rad"], dtype=np.float64)
         if "poses_deg" in raw:
             return np.deg2rad(np.asarray(raw["poses_deg"], dtype=np.float64))
-    raise ValueError(f"Poses file {p} must be JSON/YAML containing 'poses_deg' or 'poses_rad' (N x 7).")
+    raise ValueError(
+        f"Poses file {p} must be JSON/YAML containing 'poses_deg' or 'poses_rad' (N x 7)."
+    )
 
 
 def _cmd_handeye(
@@ -599,33 +692,52 @@ def _cmd_handeye(
             "X_flange_to_cam": res.X_flange_to_cam.tolist(),
             "train_reprojection_rms_px": float(res.train_reprojection_rms_px),
             "heldout_reprojection_rms_px": (
-                float(res.heldout_reprojection_rms_px) if res.heldout_reprojection_rms_px is not None else None
+                float(res.heldout_reprojection_rms_px)
+                if res.heldout_reprojection_rms_px is not None
+                else None
             ),
             "board_translation_disp_mm": float(res.board_translation_disp_mm),
             "board_rotation_disp_deg": float(res.board_rotation_disp_deg),
             "joint_offset": res.joint_offset.to_json_dict(),
         }
-        (out_dir / "handeye_result.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        print(f"Hand-eye BA complete -> {out_dir / 'handeye_result.json'} (rms={res.train_reprojection_rms_px:.4f} px)")
+        (out_dir / "handeye_result.json").write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        )
+        _show_report(
+            "Hand-eye BA complete",
+            [
+                ("Output", str(out_dir / "handeye_result.json")),
+                ("Training RMS", f"{res.train_reprojection_rms_px:.4f} px"),
+                (
+                    "Held-out RMS",
+                    "—"
+                    if res.heldout_reprojection_rms_px is None
+                    else f"{res.heldout_reprojection_rms_px:.4f} px",
+                ),
+            ],
+            out_dir / "handeye_result.json",
+        )
         return 0
 
     profile = load_profile(profile_path)
-    target_host = host_override if host_override is not None else ("" if sim else profile.robot_host)
+    target_host = (
+        host_override if host_override is not None else ("" if sim else profile.robot_host)
+    )
     if sim:
         try:
             assert_loopback_host(target_host)
         except ValueError as exc:
-            print(f"[REJECTED] --sim requires explicit loopback --host: {exc}")
+            logger.error(f"[REJECTED] --sim requires explicit loopback --host: {exc}")
             return 2
     elif not approve_collision_behavior:
-        print(
+        logger.error(
             "[REFUSED] Connecting to real hardware requires explicit --approve-collision-behavior "
             "(see docs/real-robot-sop.md)."
         )
         return 2
 
     if action == "auto" and not poses_path:
-        print("[REJECTED] 'handeye auto' requires --poses <file.yaml|file.json>.")
+        logger.error("[REJECTED] 'handeye auto' requires --poses <file.yaml|file.json>.")
         return 2
 
     he_cfg = profile.raw.get("handeye", {})
@@ -664,10 +776,22 @@ def _cmd_handeye(
                 min_corners=min_corners,
                 save_images=save_images,
             )
-    print(
-        f"Saved {len(sess.frames)} frames (frozen_dictionary={sess.frozen_dictionary}) -> {session}"
+    print_kv_panel(
+        "Hand-eye capture",
+        [
+            ("Session", session),
+            ("Frames", str(len(sess.frames))),
+            ("Dictionary", str(sess.frozen_dictionary)),
+        ],
     )
-    print(f"Next: uv run franka-twin handeye solve --session {session} --model {profile.robot_model}")
+    print_next_steps(
+        [
+            (
+                "Solve",
+                f"uv run franka-twin handeye solve --session {quote(session)} --model {profile.robot_model}",
+            )
+        ]
+    )
     return 0
 
 
@@ -717,7 +841,12 @@ def _cmd_joint_offset(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / "joint_offset.json"
     out_file.write_text(json.dumps(est.to_json_dict(), indent=2) + "\n", encoding="utf-8")
-    print(f"Joint-offset complete -> {out_file} (source={est.source})")
+    print_kv_panel("Joint-offset complete", [("Output", str(out_file)), ("Source", est.source)])
+    print_joint_table(
+        [("Offset", est.delta_q_rad, ".4f"), ("Std", est.std_rad, ".4f")],
+        title="Joint offsets (rad)",
+    )
+    print_next_steps([("View report", f"python -m json.tool {quote(str(out_file))}")])
     return 0
 
 
@@ -727,21 +856,27 @@ def _run_m3_summary(output: Path, seed: int, no_plot: bool) -> None:
     summary = run_m3_offline_experiment(output, seed=seed, generate_plots=not no_plot)
     obs = summary["observability"]
     sv_str = ", ".join(f"{v:.2f}" for v in obs["singular_values_px_per_rad"][:5])
-    print(f"M3 offline hand-eye & joint-offset completed -> {summary['output_dir']}")
-    print(f"  15-pose rank: {obs['rank']} | top-5 SV: [{sv_str}] px/rad")
-    print(f"  Clean J2-J6 max error: {summary['clean_ba']['max_j2_j6_error_rad']:.2e} rad")
-    for m_name in ("none", "gravity", "handeye", "fusion"):
-        if m_name in summary["modes"]:
-            entry = summary["modes"][m_name]
-            print(
-                f"  Noisy [{m_name:7s}]: reproj={entry['reprojection_rms_px']:.4f} px, "
-                f"grav={entry['gravity_rms_nm']:.6f} N*m"
+    rows = [
+        ("Output", str(summary["output_dir"])),
+        ("15-pose rank", f"{obs['rank']} | top-5 SV: [{sv_str}] px/rad"),
+        ("Clean J2–J6 max error", f"{summary['clean_ba']['max_j2_j6_error_rad']:.2e} rad"),
+    ]
+    for mode in ("none", "gravity", "handeye", "fusion"):
+        if mode in summary["modes"]:
+            entry = summary["modes"][mode]
+            rows.append(
+                (
+                    f"Noisy ({mode})",
+                    f"reprojection={entry['reprojection_rms_px']:.4f} px, "
+                    f"gravity={entry['gravity_rms_nm']:.6f} N·m",
+                )
             )
-    if summary["figures"]:
-        print(f"  Figures: {', '.join(summary['figures'])}")
+    _show_report("M3 hand-eye and joint offsets", rows, output / "summary.json", summary["figures"])
 
 
-def _cmd_sim2sim(suite: str, output: str, delay: int, seed: int, no_plot: bool, no_save_runs: bool) -> int:
+def _cmd_sim2sim(
+    suite: str, output: str, delay: int, seed: int, no_plot: bool, no_save_runs: bool
+) -> int:
     out = Path(output)
     if suite == "m1":
         _run_m1_summary(out, delay, seed, no_plot, no_save_runs)
@@ -759,6 +894,8 @@ def _cmd_sim2sim(suite: str, output: str, delay: int, seed: int, no_plot: bool, 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    configure_logging(verbose=args.verbose)
+    logger.debug("Running %s", args.command)
     if args.command == "panda-server":
         from franka_twin.sim.fci.model import panda_config
         from franka_twin.sim.plant import ActuatorPlant

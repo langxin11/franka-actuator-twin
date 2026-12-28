@@ -37,6 +37,8 @@ from franka_twin.robot.safety import PayloadSpec
 from franka_twin.sim.fci.model import build_client_library
 from franka_twin.sim.plant import ActuatorPlant
 
+logger = logging.getLogger(__name__)
+
 HOST = "127.0.0.1"
 PROTOCOL = ROBOT_PROTOCOL_VERSIONS[5]
 
@@ -228,7 +230,7 @@ class PandaServer(FrankaServer):
                         timeout = 0.05
                     select.select([self._tcp_socket, self.udp], [], [], timeout)
                 except (ConnectionError, struct.error, ValueError) as exc:
-                    logging.warning("Closing FCI session: %s", exc)
+                    logger.warning("Closing FCI session: %s", exc)
                     self.reset_state()
         finally:
             self.cleanup()
