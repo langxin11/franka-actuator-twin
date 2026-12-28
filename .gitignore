@@ -1,0 +1,23 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local experiments, data, outputs, and calibration artifacts
+data/
+outputs/
+*.h5
+*.npz
+*.pt
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
