@@ -300,7 +300,7 @@ all = [
     { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
 ]
-fci = [
+fci-sim = [
     { name = "franky-sim" },
 ]
 gripper = [
@@ -326,7 +326,7 @@ requires-dist = [
     { name = "adaptive-tactile-gripper-description", marker = "extra == 'gripper'", git = "https://github.com/langxin11/adaptive_tactile_gripper_description.git" },
     { name = "franka-actuator-twin", extras = ["neural", "handeye"], marker = "extra == 'all'" },
     { name = "franky-control", specifier = ">=2.1.0", index = "https://timschneider42.github.io/franky/whl/by-robot-server-version/5/" },
-    { name = "franky-sim", marker = "extra == 'fci'", url = "https://github.com/TimSchneider42/franky-sim/archive/3b2423f0580432dc291daaf4cd86bcd31c71b7de.zip" },
+    { name = "franky-sim", marker = "extra == 'fci-sim'", url = "https://github.com/TimSchneider42/franky-sim/archive/3b2423f0580432dc291daaf4cd86bcd31c71b7de.zip" },
     { name = "h5py", specifier = ">=3.11" },
     { name = "matplotlib", specifier = ">=3.9" },
     { name = "mujoco", specifier = ">=3.2" },
@@ -339,7 +339,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.13" },
     { name = "torch", marker = "extra == 'neural'", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },
 ]
-provides-extras = ["fci", "gripper", "neural", "handeye", "all"]
+provides-extras = ["fci-sim", "gripper", "neural", "handeye", "all"]
 
 [package.metadata.requires-dev]
 dev = [

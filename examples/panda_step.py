@@ -1,4 +1,4 @@
-"""Run a bare Panda J4 step against a private local FCI simulator. Requires the fci extra."""
+"""Run a bare Panda J4 step against a private local FCI simulator. Requires the fci-sim extra."""
 
 from datetime import datetime
 from pathlib import Path

@@ -1285,7 +1285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             from franka_twin.sim.fci.server import PandaServer
         except ImportError as exc:
-            parser.error(f"Run with uv run --extra fci franka-twin panda-server ({exc})")
+            parser.error(f"Run with uv run --extra fci-sim franka-twin panda-server ({exc})")
         try:
             config = panda_config(args.mjcf, args.params, register_payload=not args.unregistered)
             plant = ActuatorPlant(config, initial_q=args.q)

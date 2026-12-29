@@ -64,7 +64,7 @@ grep -E 'Max locked memory|Max realtime priority' /proc/$$/limits
 
 **Panda** 在仓库根目录按 [pyproject.toml](../pyproject.toml) 和 [uv.lock](../uv.lock) 准备环境。分发名为 `franky-control`，导入名为 `franky`。在连接设备前完成依赖同步，后续用 `uv run --no-sync` 复用已核验的环境。更换机型、锁文件或所需依赖后重新同步并核验。
 
-下面以基础环境为例。需要本机回环或相机采集时，把第一条命令换成 `uv sync --locked --extra fci --extra handeye`。完整可选测试用 `uv sync --locked --all-extras`。请在同一次同步中指定需要保留的全部可选依赖。
+下面以基础环境为例。本机回环仿真需要 `--extra fci-sim`，相机采集需要 `--extra handeye`。两者都需要时，把第一条命令换成 `uv sync --locked --extra fci-sim --extra handeye`。完整可选测试用 `uv sync --locked --all-extras`。请在同一次同步中指定需要保留的全部可选依赖。
 
 ```bash
 uv sync --locked
@@ -93,7 +93,7 @@ franky-control = { index = "franky-server-10" }
 
 ### 3.1 不接机器人即可复核的最小试验
 
-**预演 Panda** 时先按第 2 节安装 `fci`，停止占用回环端口的服务，再运行[本机采集脚本](../examples/panda_step.py)。需要分开调试服务端和客户端时，参见[同步步进指南](panda-server.md)。
+**预演 Panda** 时先按第 2 节安装 `fci-sim`，停止占用回环端口的服务，再运行[本机采集脚本](../examples/panda_step.py)。需要分开调试服务端和客户端时，参见[同步步进指南](panda-server.md)。
 
 ```bash
 uv run --no-sync examples/panda_step.py

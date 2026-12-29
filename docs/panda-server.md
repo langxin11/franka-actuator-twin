@@ -4,14 +4,14 @@
 
 ## 启动和验证
 
-使用 Linux x86-64、Python 3.12、可用的 C 编译器（`cc`）和项目默认的 Panda Server 5 客户端。首次安装需要下载依赖。`fci` 锁定了支持多协议的 `franky-sim` 源码版本。
+使用 Linux x86-64、Python 3.12、可用的 C 编译器（`cc`）和项目默认的 Panda Server 5 客户端。首次安装需要下载依赖。`fci-sim` 会安装项目锁定的多协议版 `franky-sim`。
 
 ### 用脚本完成一次采集
 
 在仓库根目录运行 [panda_step.py](../examples/panda_step.py)。脚本在本机启动服务、采集 J4 正负阶跃、严格回读记录，再关闭服务。如果已有进程占用 `127.0.0.1:1337`，请先停止该服务。
 
 ```bash
-uv run --extra fci examples/panda_step.py
+uv run --extra fci-sim examples/panda_step.py
 ```
 
 脚本会打印两个 Run 目录。将其中一个路径传给[阶跃分析脚本](../examples/step_latency.py)，无需重启模拟器。下面的 `<时间戳>` 请替换为实际值。
@@ -25,7 +25,7 @@ uv run --no-sync examples/step_latency.py "outputs/sim_j4_<时间戳>/steps/step
 如需保留服务状态，改用两个终端，均在仓库根目录运行。第一个终端启动服务，看到 `ready at 127.0.0.1:1337` 后保持运行。
 
 ```bash
-uv run --extra fci franka-twin panda-server
+uv run --extra fci-sim franka-twin panda-server
 ```
 
 第二个终端用 `--no-sync` 复用同一环境。先检查空闲状态和三项质量。默认裸臂应显示 `Idle`、无错误，`m_ee`、`m_load`、`m_total` 均为零。确认后再采集 J4 正负阶跃。`--step-joints` 从 0 编号，每次采集请指定新目录。
@@ -44,7 +44,7 @@ uv run --no-sync franka-twin collect --sim --host 127.0.0.1 \
 停止独立的服务后执行下面的命令。`-m ""` 取消默认筛选，包含需要绑定回环端口的集成测试。
 
 ```bash
-uv run --extra fci pytest -m "" tests/test_panda_server.py -ra
+uv run --extra fci-sim pytest -m "" tests/test_panda_server.py -ra
 ```
 
 ## 使用自己的模型
@@ -52,7 +52,7 @@ uv run --extra fci pytest -m "" tests/test_panda_server.py -ra
 `--mjcf`、`--params` 和 `--q` 均可单独使用。以下示例假设自定义文件为 `./panda.xml`，辨识文件来自指定了固定输出目录的 `sim2sim --suite m2`。使用[标定脚本](../experiments/calibrate.py)时，将 `--params` 换成该次输出目录中的 `calibrated_params.json`。
 
 ```bash
-uv run --extra fci franka-twin panda-server --mjcf ./panda.xml \
+uv run --extra fci-sim franka-twin panda-server --mjcf ./panda.xml \
   --params outputs/m2_offline_calibration/calibrated_params.json \
   --q 0 -0.785398 0 -2.356194 0 1.570796 0.785398
 ```

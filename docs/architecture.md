@@ -42,7 +42,7 @@ flowchart TB
 
 - [pyproject.toml](../pyproject.toml) 要求 Python 3.12，声明 `franky-control>=2.1.0`。`[[tool.uv.index]]` 的 `franky-server-5` 指向 [Server 5 索引](https://timschneider42.github.io/franky/whl/by-robot-server-version/5/)，设置 `explicit = true`，`[tool.uv.sources]` 将 `franky-control` 显式绑定到它。[uv.lock](../uv.lock) 把实际 wheel 锁为 `2.1.0+libfranka.0.9.2`。项目通过 `franky` 模块导入已安装的类，不复制 C++ 源码，不用相邻仓库覆盖包搜索路径。
 - 本机 Panda 配置用 Server 5。FR3 的 Server 6–10 分别选匹配索引和独立锁文件，详见 [SOP](real-robot-sop.md)。一个 wheel 对应一个协议版本。`robot.server_version` 仅记录配置，改 YAML 不会改变已链接的 libfranka。`FrankaClient` 的 `model="fr3"` 参数只选择关节限位，不能切换 wheel，也不会替换默认 Panda 地址。两个现有 YAML 均为 Panda。
-- [franky-sim 1.0.4](https://pypi.org/project/franky-sim/1.0.4/) 是额外安装的 FR3 协议模拟器。该发行版只支持 Server 10。若需模拟 Server 5，先核对[多协议版本](https://github.com/TimSchneider42/franky-sim#robot-server-versions)与客户端的匹配关系。验证握手和回调后，仍须用对应机型模型独立检查几何与动力学。真机一律 `RealtimeConfig.Enforce`。仅本地模拟或离线测试可用 `RealtimeConfig.Ignore`。`sim=True` 只改变实时策略，不会启动仿真或验证地址。
+- [Panda 回环仿真](panda-server.md)通过可选依赖 `fci-sim` 安装项目锁定的[多协议版 franky-sim](https://github.com/TimSchneider42/franky-sim#robot-server-versions)，支持 Server 5。[PyPI 上的 franky-sim 1.0.4](https://pypi.org/project/franky-sim/1.0.4/) 只支持 Server 10。验证握手和回调后，仍须用对应机型模型独立检查几何与动力学。真机一律 `RealtimeConfig.Enforce`。仅本地模拟或离线测试可用 `RealtimeConfig.Ignore`。`sim=True` 只改变实时策略，不会启动仿真或验证地址。
 
 ### 模块职责与可用程度
 

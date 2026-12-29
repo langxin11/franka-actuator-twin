@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-fci = ["franky-sim"]
+fci-sim = ["franky-sim"]
 gripper = ["adaptive-tactile-gripper-description"]
 neural = [
     "torch>=2.4",

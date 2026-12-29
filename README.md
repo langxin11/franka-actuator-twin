@@ -40,7 +40,7 @@ uv run examples/step_latency.py
 | 任务 | 在仓库根目录运行 | 脚本与结果 |
 |---|---|---|
 | 裸臂轨迹预检 | `uv run examples/check_panda.py` | [check_panda.py](examples/check_panda.py) 逐点检查 Panda 轨迹 |
-| 本机采集 J4 正负阶跃 | `uv run --extra fci examples/panda_step.py` | [panda_step.py](examples/panda_step.py) 自动启停回环模拟器，打印两个 Run 目录 |
+| 本机采集 J4 正负阶跃 | `uv run --extra fci-sim examples/panda_step.py` | [panda_step.py](examples/panda_step.py) 自动启停回环模拟器，打印两个 Run 目录 |
 | 七轴延迟交叉验证 | `uv run experiments/latency.py` | [latency.py](experiments/latency.py) 比较阶跃、动量和扫频结果 |
 | 负载、摩擦与 L1–L3 评测 | `uv run experiments/calibrate.py` | [calibrate.py](experiments/calibrate.py) 生成合成会话并比较 M0–M4 |
 | 手眼与关节零偏 | `uv run experiments/handeye.py` | [handeye.py](experiments/handeye.py) 比较四种零偏估计方法 |
@@ -49,7 +49,7 @@ uv run examples/step_latency.py
 
 ### 复用环境与数据
 
-- **首次运行或依赖有变化**时用 `uv run`。只在需要时加 `--extra`，例如回环仿真用 `fci`，现场采图用 `handeye`，M5 训练用 `neural`，夹爪预览用 `gripper`。
+- **首次运行或依赖有变化**时用 `uv run`。按需添加 `--extra`。本机 FCI 回环仿真用 `fci-sim`，现场采图用 `handeye`，M5 训练用 `neural`，夹爪预览用 `gripper`。
 - **反复调参**时用 `uv run --no-sync` 跳过环境同步。它不会补装缺少的依赖。按锁文件复现实验时，先执行 `uv sync --locked`，并在同一次同步中指定所有需要保留的可选依赖。
 - **已有采集数据**时，把目录作为参数传给脚本。下面三条命令相互独立，请替换成实际路径。
 
@@ -93,10 +93,12 @@ uv run --no-sync pytest -m "" -ra
 
 ### Panda FCI 同步步进仿真
 
+`fci-sim` 安装本机 FCI 模拟器依赖 `franky-sim`。真机通信使用默认安装的 `franky-control`，无需安装 `fci-sim`。
+
 在 Linux x86-64 上准备好 C 编译器，确认 `127.0.0.1:1337` 空闲。单次采集使用上表中的 [panda_step.py](examples/panda_step.py) 即可。需要分别调试客户端和服务端时，在第一个终端启动本机 Server 5。
 
 ```bash
-uv run --extra fci franka-twin panda-server
+uv run --extra fci-sim franka-twin panda-server
 ```
 
 等服务就绪，在第二个终端进入同一仓库目录，复用第一个终端准备好的环境。以下命令只连接本机回环地址。
