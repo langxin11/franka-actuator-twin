@@ -44,6 +44,7 @@ from franka_twin.robot.safety import (
 )
 
 if TYPE_CHECKING:
+    from franka_twin.robot.runtime import CalibratedFrankaRuntime
     from franka_twin.sim.dynamics import RigidBodyModel
 
 logger = logging.getLogger(__name__)
@@ -189,12 +190,15 @@ def _check_prestage_robot(
             raise RuntimeError(f"Robot has active errors before stage start: {snap.current_errors}")
         if snap.robot_mode not in _IDLE_MODES:
             raise RuntimeError(f"Expected RobotMode.Idle before stage start, got {snap.robot_mode}")
-        assert_bare_desk_load(
-            snap.m_ee,
-            snap.m_load,
-            snap.m_total,
-            allow_nonzero=(desk_load_mode == "explicit-nonzero"),
-        )
+        if desk_load_mode == "runtime":
+            snap.assert_runtime_load("none")
+        else:
+            assert_bare_desk_load(
+                snap.m_ee,
+                snap.m_load,
+                snap.m_total,
+                allow_nonzero=(desk_load_mode == "explicit-nonzero"),
+            )
         max_dq = float(np.max(np.abs(snap.dq)))
         if max_dq <= 0.02:
             return snap
@@ -534,9 +538,17 @@ def _stream_trajectory_run(
     timed_windows: list[dict[str, Any]] | None = None,
     base_segments: list[dict[str, Any]] | None = None,
     extra_summary: list[str] | None = None,
+    runtime: CalibratedFrankaRuntime | None = None,
+    load_registration: Literal["fci", "desk"] = "fci",
+    correct_offset: bool = False,
+    friction: Any | None = None,
 ) -> bool:
     """Preflight, optionally confirm, stream one pure-torque Run v2 capture, and save it."""
     snap = _check_prestage_robot(client, desk_load_mode)
+    if runtime is not None:
+        snap.assert_runtime_load(
+            load_registration, runtime.params.payload if load_registration == "desk" else None
+        )
     start_err = float(np.max(np.abs(snap.q - q_traj[0])))
     if start_err > 0.06:
         raise RuntimeError(
@@ -561,8 +573,18 @@ def _stream_trajectory_run(
             ddq_lead[k] = sdd * span
         q_traj = np.vstack([q_lead, q_traj])
         dq_traj = np.vstack([dq_lead, dq_traj])
-        ddq_base = np.zeros((len(q_traj) - n_lead, 7), dtype=np.float64) if ddq_traj is None else ddq_traj
+        ddq_base = np.zeros_like(q_traj[n_lead:]) if ddq_traj is None else ddq_traj
         ddq_traj = np.vstack([ddq_lead, ddq_base])
+        if correct_offset and runtime is not None:
+            # The settled start pose is known only now. Check the new transition in both frames.
+            _preflight_trajectory(
+                rb,
+                q_traj=runtime.correct_q(q_traj[: n_lead + 1]),
+                dq_traj=dq_traj[: n_lead + 1],
+                ddq_traj=ddq_traj[: n_lead + 1],
+                velocity_scale=velocity_scale,
+                accel_scale=accel_scale,
+            )
         if tau_ff_traj is not None:
             tau_ff_traj = np.vstack([np.zeros((n_lead, 7), dtype=np.float64), tau_ff_traj])
         t_grid = np.concatenate([np.arange(n_lead, dtype=np.float64) * dt_grid, t_grid + leadin_s])
@@ -594,6 +616,8 @@ def _stream_trajectory_run(
         if not confirm_fn(summary):
             return False
 
+    if runtime is not None:
+        runtime.apply_payload(client, load_registration=load_registration)
     recorder = TorqueRunRecorder()
     duration_s = float(t_grid[-1])
     tau_ff_grid = np.zeros_like(q_traj) if tau_ff_traj is None else tau_ff_traj
@@ -609,6 +633,9 @@ def _stream_trajectory_run(
         stiffness=stiffness,
         damping=damping,
         compensate_coriolis=compensate_coriolis,
+        friction=friction,
+        load_registration=load_registration if runtime is not None else "none",
+        expected_payload=runtime.params.payload if runtime is not None else None,
         desk_load_mode=desk_load_mode,
         preflight_q=snap.q,
     ) as session:
@@ -736,12 +763,15 @@ def _stream_trajectory_run(
             "stiffness": stiffness.tolist(),
             "damping": damping.tolist(),
             "compensate_coriolis": bool(compensate_coriolis),
-            "friction": None,
+            "friction": meta.get("friction"),
             "velocity_scale": float(velocity_scale),
             "accel_scale": float(accel_scale),
         }
     )
     run_data = recorder.to_run_data(run_meta, segments, require_finished=True)
+    if correct_offset and runtime is not None:
+        # Keep observations raw and store the common kinematic reference for scoring.
+        run_data.arrays["q_ref"] = runtime.correct_q(run_data.arrays["q_ref"])
     save_run(run_dir, run_data, overwrite=overwrite)
     cont_ok = bool(run_data.meta.get("continuity_ok", False))
     tag = "OK" if cont_ok else "WARN: CLOCK GAPS"
@@ -757,12 +787,15 @@ def _stream_trajectory_run(
 
 
 def _write_manifest_atomic(path: Path, payload: dict[str, Any]) -> None:
+    _write_text_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
     fd, name = tempfile.mkstemp(dir=path.parent)
     temp_path = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-            json.dump(payload, tmp, indent=2, ensure_ascii=False)
-            tmp.write("\n")
+            tmp.write(content)
         os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)

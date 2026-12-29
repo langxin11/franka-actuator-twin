@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from shlex import join, quote
@@ -22,6 +22,7 @@ from franka_twin.core import (
     print_status_table,
 )
 from franka_twin.ident.friction import FRICTION_MODELS
+from franka_twin.robot import ABLATION_CONDITIONS
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,46 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Auto-confirm stages in loopback --sim mode ONLY (refused on live hardware).",
     )
+
+    p_ab = sub.add_parser("ablation", help="Score or run closed-loop torque tracking comparisons.")
+    mode = p_ab.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--score-dir", type=Path, help="Rescore condition Run v2 directories offline."
+    )
+    mode.add_argument("--execute", action="store_true", help="Run the selected torque conditions.")
+    p_ab.add_argument("--profile", default="configs/dm4310_d435i.yaml")
+    p_ab.add_argument("--params", type=Path, help="Calibration JSON (required for execution).")
+    p_ab.add_argument(
+        "--output", type=Path, help="Report and run directory (defaults to --score-dir offline)."
+    )
+    p_ab.add_argument(
+        "--model", choices=["panda", "fr3"], help="Defaults to the recorded or profile model."
+    )
+    p_ab.add_argument(
+        "--conditions",
+        nargs="+",
+        choices=ABLATION_CONDITIONS,
+        help="Subset in baseline-first order. Baseline requires zero registered load.",
+    )
+    p_ab.add_argument("--friction-discount", type=float, default=0.5)
+    p_ab.add_argument(
+        "--fourier-amplitude", type=float, default=0.25, help="Excursion bound in rad."
+    )
+    p_ab.add_argument("--duration", type=float, default=6.0, help="Fourier duration in seconds.")
+    p_ab.add_argument("--velocity-scale", type=float, default=0.35)
+    p_ab.add_argument("--accel-scale", type=float, default=0.35)
+    p_ab.add_argument("--load-registration", choices=["fci", "desk"], default="fci")
+    p_ab.add_argument("--host", help="FCI host override. Required with --sim.")
+    p_ab.add_argument("--sim", action="store_true", help="Use an explicit loopback host only.")
+    p_ab.add_argument(
+        "--yes", action="store_true", help="Auto-confirm in loopback simulation only."
+    )
+    p_ab.add_argument(
+        "--approve-collision-behavior",
+        action="store_true",
+        help="Authorize writing collision thresholds on connection.",
+    )
+    p_ab.add_argument("--overwrite", action="store_true", help="Replace existing condition Runs.")
 
     p_cal = sub.add_parser(
         "calibrate",
@@ -358,6 +399,38 @@ def _cmd_doctor(
     return 0
 
 
+def _execution_allowed(sim: bool, yes: bool, approve_collision_behavior: bool) -> bool:
+    if yes and not sim:
+        logger.error(
+            "[REFUSED] --yes is forbidden on live hardware; interactive confirmation is mandatory."
+        )
+        return False
+    if not sim and not approve_collision_behavior:
+        logger.error(
+            "[REFUSED] Live execution requires explicit --approve-collision-behavior and "
+            "on-site SOP sign-off (see docs/real-robot-sop.md)."
+        )
+        return False
+    if not sim:
+        rt_status = _check_realtime_kernel()
+        if rt_status != "PREEMPT_RT enabled (1)":
+            logger.error(f"[REFUSED] Live execution requires PREEMPT_RT kernel ({rt_status}).")
+            return False
+
+    return True
+
+
+def _motion_confirmation(sim: bool, yes: bool) -> Callable[[str], bool]:
+    from franka_twin.robot import default_interactive_confirm
+
+    confirm_fn = default_interactive_confirm
+    if sim:
+        confirm_fn = (lambda _summary: True) if yes else partial(
+            default_interactive_confirm, require_keyword=None
+        )
+    return confirm_fn
+
+
 def _cmd_collect(
     profile_path: str,
     host_override: str | None,
@@ -389,7 +462,6 @@ def _cmd_collect(
         assert_loopback_host,
         build_fourier_trajectory,
         build_safe_step_profile,
-        default_interactive_confirm,
         get_joint_limits,
         run_acquisition_campaign,
     )
@@ -496,22 +568,8 @@ def _cmd_collect(
     if not session:
         logger.error("[REJECTED] --execute requires --session <output_dir>.")
         return 2
-    if yes and not sim:
-        logger.error(
-            "[REFUSED] --yes is forbidden on live hardware; interactive confirmation is mandatory."
-        )
+    if not _execution_allowed(sim, yes, approve_collision_behavior):
         return 2
-    if not sim and not approve_collision_behavior:
-        logger.error(
-            "[REFUSED] Live execution requires explicit --approve-collision-behavior and "
-            "on-site SOP sign-off (see docs/real-robot-sop.md)."
-        )
-        return 2
-    if not sim:
-        rt_status = _check_realtime_kernel()
-        if rt_status != "PREEMPT_RT enabled (1)":
-            logger.error(f"[REFUSED] Live execution requires PREEMPT_RT kernel ({rt_status}).")
-            return 2
 
     expanded_stages = ALL_CAMPAIGN_STAGES if "all" in stages else tuple(stages)
     dwell_prof = load_profile(dwell_profile_path) if dwell_profile_path else None
@@ -542,11 +600,7 @@ def _cmd_collect(
         sim=sim,
         allow_collision_behavior_write=approve_collision_behavior,
     )
-    confirm_fn = default_interactive_confirm
-    if sim:
-        confirm_fn = (lambda _summary: True) if yes else partial(
-            default_interactive_confirm, require_keyword=None
-        )
+    confirm_fn = _motion_confirmation(sim, yes)
     res = run_acquisition_campaign(client, cfg, confirm_fn=confirm_fn)
     print_kv_panel(
         "Campaign complete",
@@ -581,6 +635,103 @@ def _cmd_collect(
             f"franka-twin calibrate --session {quote(session)} --output outputs/calibration",
             markup=False, highlight=False, soft_wrap=True,
         )
+    return 0
+
+
+def _cmd_ablation(args: argparse.Namespace) -> int:
+    from franka_twin.core import check_profile_wheel_compatibility, load_profile, load_run
+    from franka_twin.robot import (
+        CalibratedParameters,
+        FrankaClient,
+        assert_loopback_host,
+        compare_ablation_runs,
+        run_ablation_campaign,
+    )
+    from franka_twin.robot.ablation import format_reduction, write_ablation_report
+    from franka_twin.sim import RigidBodyModel
+
+    conditions = args.conditions or ABLATION_CONDITIONS
+    output = args.output or args.score_dir
+    if args.execute:
+        if not args.params or not output:
+            raise ValueError("--execute requires --params and --output")
+        if args.sim:
+            assert_loopback_host(args.host or "")
+        if not _execution_allowed(args.sim, args.yes, args.approve_collision_behavior):
+            return 2
+        profile = load_profile(args.profile)
+        compatible, reason = check_profile_wheel_compatibility(profile)
+        if not compatible:
+            raise ValueError(reason)
+        params = CalibratedParameters.from_json(args.params)
+        if not (args.model or profile.robot_model) == profile.robot_model == params.robot_model:
+            raise ValueError("Robot model must match profile and calibration")
+        if not params.approved and any(name != "baseline" for name in conditions):
+            raise PermissionError("Non-baseline conditions require an approved calibration")
+        client = FrankaClient(
+            host=args.host if args.host is not None else profile.robot_host,
+            model=profile.robot_model,
+            sim=args.sim,
+            allow_collision_behavior_write=args.approve_collision_behavior,
+        )
+        report = run_ablation_campaign(
+            client,
+            profile,
+            params,
+            output,
+            conditions=conditions,
+            friction_discount=args.friction_discount,
+            fourier_amplitude_rad=args.fourier_amplitude,
+            duration_s=args.duration,
+            velocity_scale=args.velocity_scale,
+            accel_scale=args.accel_scale,
+            load_registration=args.load_registration,
+            overwrite=args.overwrite,
+            confirm_fn=_motion_confirmation(args.sim, args.yes),
+        )
+    else:
+        runs = {
+            name: load_run(args.score_dir / name)
+            for name in conditions
+            if args.conditions or (args.score_dir / name).exists()
+        }
+        if not runs:
+            raise ValueError(f"No ablation Runs found in {args.score_dir}")
+        params = CalibratedParameters.from_json(args.params) if args.params else None
+        recorded = next(iter(runs.values())).meta.get("robot_model")
+        model = args.model or recorded or (params.robot_model if params else "panda")
+        report = compare_ablation_runs(runs, RigidBodyModel(model), params=params)
+        write_ablation_report(output, report)
+
+    rows = []
+    for name, row in report["metrics"].items():
+        delta = report["deltas_vs_baseline"].get(name, {})
+        rows.append(
+            (
+                name,
+                f"{row['joint_rmse_deg_all7']:.4f}",
+                format_reduction(delta.get("joint_rmse_reduction_pct")),
+                f"{row['ee_rmse_mm']:.3f}",
+                format_reduction(delta.get("ee_rmse_reduction_pct")),
+            )
+        )
+    print_status_table(
+        "Closed-loop ablation · RMSE and reduction vs baseline",
+        ("Condition", "All 7 (°)", "Joint Δ", "EE (mm)", "EE Δ"),
+        rows,
+        right_align=range(1, 5),
+    )
+    for warning in report["warnings"]:
+        logger.warning("%s", warning)
+    print_next_steps(
+        [
+            ("Review tracking", f"cat {quote(str(output / 'ablation_report.md'))}"),
+            (
+                "Inspect scores",
+                f"python -m json.tool {quote(str(output / 'ablation_report.json'))}",
+            ),
+        ]
+    )
     return 0
 
 
@@ -1160,6 +1311,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             resume=args.resume,
             verbose=args.verbose,
         )
+    if args.command == "ablation":
+        try:
+            return _cmd_ablation(args)
+        except (ValueError, OSError, RuntimeError) as exc:
+            logger.error("Ablation failed: %s", exc)
+            return 2
     if args.command == "calibrate":
         return _cmd_calibrate(
             args.session,

@@ -283,6 +283,7 @@ class TorqueTrackingSession:
         stiffness: np.ndarray = DEFAULT_JOINT_STIFFNESS,
         damping: np.ndarray = DEFAULT_JOINT_DAMPING,
         compensate_coriolis: bool = True,
+        friction: Any | None = None,
         finish_timeout_s: float = 3.0,
         desk_load_mode: DeskLoadMode = "bare-only",
         max_start_vel_rad_s: float = 0.02,
@@ -322,6 +323,7 @@ class TorqueTrackingSession:
         self.verify_post_stop = verify_post_stop
         self._preflight_q = None if preflight_q is None else _vector(preflight_q, "preflight_q")
         self.compensate_coriolis = compensate_coriolis
+        self.friction = friction
         if not (np.isfinite([stop_ramp_duration_s, stop_max_duration_s]).all() and stop_ramp_duration_s > 0 and stop_max_duration_s >= stop_ramp_duration_s):
             raise ValueError("Invalid stop_ramp_duration_s or stop_max_duration_s")
         self.stop_ramp_duration_s = float(stop_ramp_duration_s)
@@ -381,6 +383,7 @@ class TorqueTrackingSession:
             lower_joint_limits=self.client.lower_limits,
             upper_joint_limits=self.client.upper_limits,
             compensate_coriolis=self.compensate_coriolis,
+            friction=self.friction,
         )
         self._publish(self.initial_q, np.zeros(7), np.zeros(7))
         self.motion.register_callback(self.recorder.on_step)

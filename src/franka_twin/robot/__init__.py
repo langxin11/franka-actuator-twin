@@ -1,5 +1,13 @@
 """Torque-mode `franky` robot interface, 1 kHz recorder, excitation, and runtime wrapper."""
 
+from franka_twin.robot.ablation import (
+    ABLATION_CONDITIONS,
+    AblationMetrics,
+    compare_ablation_runs,
+    render_ablation_report_md,
+    run_ablation_campaign,
+    score_ablation_run,
+)
 from franka_twin.robot.campaign import (
     ALL_CAMPAIGN_STAGES,
     CampaignConfig,
@@ -42,6 +50,12 @@ from franka_twin.robot.safety import (
 )
 
 __all__ = [
+    "ABLATION_CONDITIONS",
+    "AblationMetrics",
+    "compare_ablation_runs",
+    "render_ablation_report_md",
+    "run_ablation_campaign",
+    "score_ablation_run",
     "ALL_CAMPAIGN_STAGES",
     "CampaignConfig",
     "CampaignResult",
