@@ -1,6 +1,6 @@
 # M3 手眼与关节零偏联合标定、M4 运行时与真机过渡清单
 
-[项目首页](../README.md) · [M1 离线实验](m1-offline-experiment.md) · [M2 标定与评测](m2-calibration-and-eval.md) · [真机 SOP](real-robot-sop.md)
+[项目首页](../README.md) · [M1 离线实验](m1-offline-experiment.md) · [M2 标定与评测](m2-calibration-and-eval.md) · [真机 SOP](real-robot-sop.md) · [实机标定与闭环实测报告](real-robot-results.md)
 
 本页说明如何验证手眼外参和关节零偏，再用同一条参考轨迹逐项检查负载、零偏和摩擦补偿。现场执行须另行通过[真机 SOP](real-robot-sop.md) 的验收和授权。
 
@@ -70,7 +70,7 @@ uv run franka-twin handeye solve --session outputs/real_handeye \
 - **显式五态停止状态机**：`idle -> running -> stopping -> stopped / stop_failed`。任何停止提交失败、超时、末帧缺失或停后未静止都会进入 `stop_failed` 并持续抛错，禁止静默吞错。
 - **`CalibratedFrankaRuntime`**：支持参数 JSON 往返、仅在 `observable_mask=True` 轴应用零偏、受限折扣（`≤ 0.85`、`ε_v ≥ 0.02 rad/s` 且通过连续域上界验证）的真实 `franky.FrictionCompensationParams` 构建、`apply_payload`（Desk 模式零次调用 `set_load`，FCI 模式写前查 `m_ee == 0` 并核验读回）与 `rollback` 回退。
 
-### 2.1 M4 闭环消融验证（`franka-twin ablation`）
+### 2.1 M4 闭环消融验证（franka-twin ablation）
 
 在同一条傅里叶参考轨迹和相同增益下，按 **基线 → 负载 → 零偏 → 摩擦** 逐项叠加。`--conditions` 可选子集，执行按表中顺序排列，Run 目录与条件同名。
 
@@ -84,12 +84,12 @@ uv run franka-twin handeye solve --session outputs/real_handeye \
 **离线复评分。** `--score-dir` 读取已有条件目录，默认将 `ablation_report.json` 和 `ablation_report.md` 写回该目录，可用 `--output` 另存。报告比较七轴关节与法兰平移 RMSE、换向峰值、静止抖动和饱和率。默认使用记录的零偏，可用 `--params` 指定同一次实验的运行时参数包，`--model` 指定与记录一致的机型。缺基线时无相对改善率，参考未验证时分数仅供诊断。
 
 ```bash
-uv run franka-twin ablation --score-dir outputs/real_ablation --output outputs/real_rescore
+uv run franka-twin ablation --score-dir outputs/real_ablation_050 --output outputs/real_rescore
 ```
 
 **执行新对照。** `--execute` 与 `--score-dir` 互斥，必须提供 `--params` 和新的 `--output`。机型、wheel 和配置须匹配。所有条件都要求运行时参数包含显式负载，非基线条件还要求 `approved: true`。
 
-`calibrate` 的输出用于离线评测，`joint-offset` 单独写出 `joint_offset.json`。`calibrated_params.json` 默认零偏为零，且含运行时加载器不接收的 `warnings`。保留原始报告与告警，单独按 [`CalibratedParameters`](../src/franka_twin/robot/runtime.py) 的字段准备运行时参数包，审核负载、零偏、可观测掩码和 `franky_friction_approx`，不能把训练结果直接当作核准参数。以下 `outputs/approved_runtime.json` 代表该参数包。
+`calibrate` 的输出用于离线评测，`joint-offset` 单独写出 `joint_offset.json`。`calibrated_params.json` 默认关节角零偏为零。运行时加载器忽略 `bias_torque_nm` 和 `warnings` 等离线字段，力矩截距不会自动成为硬件补偿。保留原始报告与告警，单独按 [`CalibratedParameters`](../src/franka_twin/robot/runtime.py) 的字段准备运行时参数包，审核负载、零偏、可观测掩码和 `franky_friction_approx`，不能把训练结果直接当作核准参数。以下 `outputs/approved_runtime.json` 代表该参数包。
 
 回环预演用[两个终端](panda-server.md)。服务端以 `--unregistered` 保留物理负载并让登记质量从零开始。客户端先核对 Ready 起点和三质量。
 
@@ -117,47 +117,40 @@ uv run --no-sync franka-twin ablation --execute --host "<robot_ip>" --approve-co
 
 ## 3. 快速上真机前的精简过渡核对单
 
-**保留已有实测数据。** `outputs/real_session` 已有带载阶跃、停留、四段傅里叶、腕部与扫频记录。`outputs/real_handeye` 有 18 帧，字典 `DICT_5X5_100`，初次 BA 的 RMS 为 1.1104 px。短时丢包需逐块核查，先排查有线网卡、调度和 CPU 调频。尚需补齐裸臂配对、M5 实测对比、J5/J6 零偏留出检验、跨负载泛化与真机消融。
+Panda 已完成 M1–M4 实机验证，包括裸臂和带载采集、两组 M0–M5 标定、跨负载终测、18 帧手眼留出、重力与视觉零偏融合、`export-load` 和四组闭环消融。完整数字与告警见[实机标定与闭环实测报告](real-robot-results.md)。**本次导出包仍为 `approved: false`。任何新实验均须独立验收和授权。**
 
-**1. 离线准备与预览。** 一次同步所需依赖。以下示例检查裸法兰配对轨迹，带夹爪时换用对应配置。去掉 `--check-only` 可在网页查看三维轨迹。
+### 3.1 复核已有记录
+
+先按[实机报告第 7 节](real-robot-results.md#7-已知局限与后续优化方向)离线复算动力学标定、跨负载终测和消融。保留 `outputs/` 下原始会话和报告，使用新输出目录。确认同温态停留的安装记录、目标、接近方向与三质量一致。静态负载未通过时停止导出。跨负载参数应与裸臂标定逐字段相同，只有 `payload` 来自配对标定。
+
+按第 1.4 节先求解启用零偏的手眼结果，再对同一划分固定零偏。复现 `real_joint_offset` 时，带载停留取自 `real_session`。负载导出则使用 `real_final_paired_cal` 的同温态配对结果。按第 2.1 节独立核验运行时参数包。
+
+```bash
+uv run franka-twin handeye solve --session outputs/real_handeye --holdout-fraction 0.25 \
+  --holdout-seed 0 --no-fit-offsets --output outputs/recheck/handeye_fixed
+uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwells \
+  --loaded-dwell-run outputs/real_session/loaded_dwells \
+  --handeye-session outputs/real_handeye --output outputs/recheck/offset
+uv run franka-twin export-load --params outputs/real_final_paired_cal/calibrated_params.json \
+  --tool-name dm4310_d435i --output outputs/recheck/load
+```
+
+### 3.2 分工况离线预检
+
+本次裸臂和带载分别使用 0.70 rad 与 0.55 rad 的 `flat_top`，速度和加速度缩放分别为 0.70 与 0.60。腕部单独采用 0.75 / 0.75。以下仅预检对应激励段。去掉 `--check-only` 可查看三维轨迹。须另行核对工具几何、起点、过渡段、停留、阶跃和完整路径，禁止在窗型或工装间照搬幅值，见[已知越限工况](roadmap.md#41-激励轨迹幅值诊断与重采建议)。
 
 ```bash
 uv sync --locked --extra handeye --extra neural --extra gripper
-uv run --no-sync franka-twin preview --profile configs/bare.yaml \
-  --dwell-profile configs/dm4310_d435i.yaml --stages ready step dwells fourier \
-  --fourier-amplitude 0.40 --fourier-window flat_top --check-only
+uv run --no-sync franka-twin preview --profile configs/bare.yaml --stages fourier \
+  --fourier-window flat_top --fourier-amplitude 0.70 --velocity-scale 0.70 --accel-scale 0.70 --check-only
+uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml --stages fourier \
+  --fourier-window flat_top --fourier-amplitude 0.55 --velocity-scale 0.60 --accel-scale 0.60 --check-only
+uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml --stages wrist \
+  --velocity-scale 0.75 --accel-scale 0.75 --check-only
 ```
 
-**2. 现场放行与裸臂采集。** 按 [SOP 第 4 节](real-robot-sop.md#4-现场准备与-desk-负载核查) 隔离换装、核对实物和三零。带地址的检查也会写入碰撞阈值。以下仅供通过验收的授权人员使用，两处地址须一致。真机实时、纯力矩和人工确认要求同上，`collect` 在整阶段预检后逐大阶段确认 `RUN`。
+### 3.3 新实验放行
 
-加强激励的候选为 `--fourier-amplitude 0.40 --fourier-window flat_top`（可在上一步预览中传入相同窗型与幅值直接三维预演，勿直接套用 `sin4` 的更高幅值，详见[轨迹检查](roadmap.md#41-激励轨迹幅值诊断与重采建议)）。
-
-```bash
-uv run --no-sync examples/check_panda.py --host "<robot_ip>" --approve-collision-behavior
-uv run --no-sync franka-twin collect --host "<robot_ip>" \
-  --profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml \
-  --stages ready step dwells fourier --load-state bare --session outputs/real_bare_session \
-  --fourier-amplitude 0.40 --fourier-window flat_top --execute --approve-collision-behavior
-```
-
-**3. 离线配对、评测与导出。** 核对停留目标、接近方向、安装记录和三质量。复制前确认目标不存在，保留原始数据。逐步查看报告，负载拟合未通过时停止导出。
-
-```bash
-test ! -e outputs/real_session/bare_dwells && \
-  cp -R outputs/real_bare_session/bare_dwells outputs/real_session/bare_dwells
-uv run --no-sync franka-twin calibrate --session outputs/real_bare_session --output outputs/real_bare_cal
-uv run --no-sync franka-twin calibrate --session outputs/real_session --output outputs/real_cal --full-inertia
-uv run --no-sync franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwells \
-  --loaded-dwell-run outputs/real_session/loaded_dwells --handeye-session outputs/real_handeye \
-  --output outputs/real_offset
-uv run --no-sync franka-twin eval --run outputs/real_session/06_fourier_test_final \
-  --params outputs/real_cal/calibrated_params.json --output outputs/real_eval --plot
-uv run --no-sync franka-twin export-load --params outputs/real_cal/calibrated_params.json \
-  --output outputs/real_load
-```
-
-**4. 留出与闭环复核。** 按第 1.4 节比较固定和拟合零偏的留出误差。上面的 `eval` 检验带载模型，跨负载验证还需单独核对裸臂摩擦与配对负载的组合。按第 2.1 节先做回环消融，获准后再做真机对照。已有实测 Run 时离线复算。
-
-```bash
-uv run --no-sync franka-twin ablation --score-dir outputs/real_ablation
-```
+- 按 [SOP 第 4 节](real-robot-sop.md#4-现场准备与-desk-负载核查)隔离换装，核对实物、地址、急停和净空。配对辨识须检查 `m_ee == m_load == m_total == 0`，实物带载三零另需专项许可。裸臂使用 `configs/bare.yaml`，通过 `--dwell-profile configs/dm4310_d435i.yaml` 复用同一组停留目标。
+- 先完成离线检查和回环预演。即使只读状态，连接也会写入碰撞阈值。仅限通过验收的授权人员使用 `PREEMPT_RT`、`RealtimeConfig.Enforce`、纯力矩模式和 `--approve-collision-behavior`。真机严禁 `--yes`。`collect` 整阶段预检后逐大阶段在 TTY 确认 `RUN`，闭环消融逐条件确认。
+- 新采集使用新会话目录，禁止覆盖现场证据。按第 2.1 节核准登记方式和起点，逐条件回读负载。出现异常按 [SOP 第 7 节](real-robot-sop.md#7-停止急停与错误恢复)停止和处置，禁止自动重试。

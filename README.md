@@ -19,9 +19,11 @@
 5. **MuJoCo 数字孪生、`L1–L3` 评测与运行时控制**  
    Panda 和 FR3 的纯刚体动力学模型包含工具碰撞盒和运动学限位。`ActuatorPlant` 以 1 kHz 直接施加力矩，支持 `M0–M5` 摩擦模型和统一的 `L1/L2/L3` 评测。控制流程采用五态停止状态机。`CalibratedFrankaRuntime` 可应用经核准的负载、关节零偏和摩擦补偿参数，并支持通过 `rollback` 回退。
 
+Panda 已完成 M1–M4 实机验证。裸臂与带载的 M0–M5 对比均选中 MuJoCo 原生 M2。将裸臂 M2 与配对负载组合后，带载终测的 100 ms 开环端点 MAE 从 9.494° 降至 0.164°。四组真机闭环消融中，完整补偿相对基线的七轴跟踪 RMSE 降低 39.8%。参考时序尚未独立验证，跟踪结果仅供诊断。详见[实机标定与闭环实测报告](docs/real-robot-results.md)。
+
 ## CLI 命令速览
 
-在仓库根目录运行 `uv run franka-twin <命令> --help` 查看参数。全局选项 `-v` / `--verbose` 放在命令前，`--version` 显示版本。
+在仓库根目录运行 `uv run franka-twin calibrate --help` 查看标定参数，换用下表中的其他命令可查看相应帮助。全局选项 `-v` / `--verbose` 放在命令前，`--version` 显示版本。
 
 | 命令 | 用途 | 需要硬件？ |
 |---|---|---|
@@ -140,7 +142,7 @@ uv run --extra gripper franka-twin preview --poses configs/handeye_auto_poses.ya
 
 ### 真机采集
 
-> **当前仅进行离线检查与回环预演。** 以下命令仅供相应功能通过验收后，由获授权的操作员使用。连接前须按[真机安全与操作手册](docs/real-robot-sop.md)完成安全检查，核对 `m_ee`、`m_load` 和 `m_total`。即使只读取状态，连接时也会写入碰撞行为参数。
+> **当前仅进行离线检查与回环预演。** 已有实测结果不授予采集或部署许可。以下命令仅供相应功能通过验收后，由获授权的操作员使用。连接前须按[真机安全与操作手册](docs/real-robot-sop.md)完成安全检查，核对 `m_ee`、`m_load` 和 `m_total`。即使只读取状态，连接时也会写入碰撞行为参数。
 
 现场使用前先在离线阶段准备环境。需要 D435i 采图时，执行 `uv sync --locked --extra handeye`，同时指定其他所需的可选依赖。以下命令均使用 `--no-sync` 复用已核验的环境。
 
@@ -167,6 +169,7 @@ uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml
 
 ## 项目文档
 
+- [实机标定与闭环实测报告](docs/real-robot-results.md)
 - [系统架构与 1 kHz 数据规范](docs/architecture.md)
 - [M1 离线实验指南（控制延迟与执行器模型）](docs/m1-offline-experiment.md)
 - [M2 离线标定与 L1–L3 评测指南](docs/m2-calibration-and-eval.md)
