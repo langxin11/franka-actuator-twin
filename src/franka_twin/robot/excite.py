@@ -118,11 +118,14 @@ def build_fourier_trajectory(
     seed: int = 0,
     lower_limits: np.ndarray | None = None,
     upper_limits: np.ndarray | None = None,
+    window: Literal["sin4", "flat_top"] = "sin4",
+    taper_fraction: float = 0.12,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return t, q, dq, ddq on an endpoint-inclusive grid with a C2 envelope.
 
     Amplitude bounds each joint's excursion. Where a limit is close, scale the
     entire signal and its derivatives together to keep 1% of the clearance.
+    For flat_top, taper_fraction sets the duration fraction of each quintic ramp.
     """
     center = _seven(q_center, "q_center")
     n = _ticks(duration_s, dt)
@@ -140,11 +143,24 @@ def build_fourier_trajectory(
 
     t = np.arange(n + 1) * dt
     rate = np.pi / t[-1]
-    angle = rate * t[:, None]
-    sine, cosine = np.sin(angle), np.cos(angle)
-    window = sine**4
-    d_window = 4 * rate * sine**3 * cosine
-    dd_window = 4 * rate**2 * (3 * sine**2 * cosine**2 - sine**4)
+    if not 0 < taper_fraction <= 0.5:
+        raise ValueError("taper_fraction must be in (0, 0.5]")
+    if window == "sin4":
+        angle = rate * t[:, None]
+        sine, cosine = np.sin(angle), np.cos(angle)
+        w = sine**4
+        dw = 4 * rate * sine**3 * cosine
+        ddw = 4 * rate**2 * (3 * sine**2 * cosine**2 - sine**4)
+    elif window == "flat_top":
+        # Reflect the ramp about the midpoint. Only the first derivative changes sign.
+        ramp = taper_fraction * t[-1]
+        u = np.minimum(np.minimum(t, t[-1] - t) / ramp, 1.0)[:, None]
+        direction = np.where(t[:, None] <= t[-1] / 2, 1.0, -1.0)
+        w = u**3 * (10 - 15 * u + 6 * u**2)
+        dw = direction * 30 * u**2 * (1 - u)**2 / ramp
+        ddw = 60 * u * (1 - u) * (1 - 2 * u) / ramp**2
+    else:
+        raise ValueError(f"Unknown Fourier window: {window!r}")
     rng = np.random.default_rng(seed)
     signal = np.zeros((len(t), 7))
     velocity = np.zeros_like(signal)
@@ -158,9 +174,9 @@ def build_fourier_trajectory(
         signal += component
         velocity += weight * omega * np.cos(phase)
         acceleration -= omega**2 * component
-    q = center + scale * window * signal
-    dq = scale * (d_window * signal + window * velocity)
-    ddq = scale * (dd_window * signal + 2 * d_window * velocity + window * acceleration)
+    q = center + scale * w * signal
+    dq = scale * (dw * signal + w * velocity)
+    ddq = scale * (ddw * signal + 2 * dw * velocity + w * acceleration)
     q[[0, -1]] = center
     dq[[0, -1]] = ddq[[0, -1]] = 0
     return t, q, dq, ddq

@@ -96,6 +96,7 @@ class CampaignConfig:
     command_lpf_cutoff_hz: float = 100.0
     overwrite: bool = False
     resume: bool = False
+    fourier_window: Literal["sin4", "flat_top"] = "sin4"
 
     def __post_init__(self) -> None:
         if not self.stages:
@@ -105,6 +106,8 @@ class CampaignConfig:
                 raise ValueError(f"Unknown campaign stage: {stage!r}")
         if self.load_state not in ("auto", "bare", "loaded"):
             raise ValueError(f"Invalid load_state: {self.load_state!r}")
+        if self.fourier_window not in ("sin4", "flat_top"):
+            raise ValueError(f"Invalid fourier_window: {self.fourier_window!r}")
         if not (0.0 < self.velocity_scale <= 1.0 and 0.0 < self.accel_scale <= 1.0):
             raise ValueError("velocity_scale and accel_scale must lie in (0, 1]")
         if not (np.isfinite(self.fourier_amplitude_rad) and self.fourier_amplitude_rad > 0.0):
@@ -779,6 +782,10 @@ def load_resume_manifest(config: CampaignConfig, *, sim: bool) -> dict[str, Any]
     for key, value in expected.items():
         if data.get(key) != value:
             raise ValueError(f"Resume {key} mismatch: expected {value!r}, got {data.get(key)!r}")
+    if "fourier" in config.stages and data.get("fourier_window", "sin4") != config.fourier_window:
+        splits = config.profile.raw.get("fourier", {}).get("splits") or _DEFAULT_FOURIER_SPLITS
+        if any(sp["name"] in data.get("saved_runs", {}) for sp in splits):
+            raise ValueError("Resume fourier_window mismatch. Use the original --fourier-window.")
     return data
 
 
@@ -819,6 +826,11 @@ def run_acquisition_campaign(
         "profile": profile.name,
         "robot_model": profile.robot_model,
         "load_state": "bare" if is_bare_load else "loaded",
+        "fourier_window": (
+            config.fourier_window
+            if "fourier" in config.stages
+            else previous.get("fourier_window", config.fourier_window)
+        ),
         "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
         "velocity_scale": float(config.velocity_scale),
         "accel_scale": float(config.accel_scale),
@@ -1169,6 +1181,7 @@ def run_acquisition_campaign(
                     profile.ready_rad,
                     duration_s=duration_s,
                     amplitude=config.fourier_amplitude_rad,
+                    window=config.fourier_window,
                     seed=101 + idx,
                     lower_limits=lower + 0.05,
                     upper_limits=upper - 0.05,
@@ -1193,13 +1206,14 @@ def run_acquisition_campaign(
                             "split": split_tag,
                             "role": role_tag,
                             "amplitude_rad": float(config.fourier_amplitude_rad),
+                            "fourier_window": config.fourier_window,
                             "command_lpf_cutoff_hz": float(config.command_lpf_cutoff_hz),
                         },
                         stage_label=f"fourier ({name}, split={split_tag}, role={role_tag})",
                     )
                 )
             run_planned_stage(
-                f"fourier ({len(sub_runs)} splits)",
+                f"fourier ({len(sub_runs)} splits, {config.fourier_window})",
                 sub_runs,
                 snap=snap,
                 need_return_to_ready=need_return,

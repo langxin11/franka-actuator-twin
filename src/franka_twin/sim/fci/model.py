@@ -7,15 +7,14 @@ import logging
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco as mj
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from franka_twin.robot.runtime import CalibratedParameters
-from franka_twin.robot.safety import PayloadSpec
-from franka_twin.sim.plant import PlantConfig
+from franka_twin.sim.plant import PlantConfig, plant_config_from_params
 
 logger = logging.getLogger(__name__)
 
@@ -31,44 +30,12 @@ def panda_config(
         raise ValueError("Expected a Panda calibrated_params.json")
     for warning in data.get("warnings", []):
         logger.warning("Calibration: %s", warning)
-    try:
-        load = data["payload"]
-        payload = (
-            None
-            if load is None
-            else PayloadSpec(
-                load["mass_kg"], tuple(load["com_m"]), tuple(load["inertia_col_major"])
-            )
-        )
-        # Runtime validation requires an explicit load even for an unloaded arm.
-        bundle = CalibratedParameters(
-            delay_steps=data["delay_steps"],
-            payload=payload or PayloadSpec(0.0, (0.0,) * 3, (0.0,) * 9),
-            joint_offset_rad=data["joint_offset_rad"],
-            observable_mask=data.get("observable_mask"),
-            armature=data.get("armature"),
-            friction_model=data["friction_model"],
-            friction_params=data["friction_params"],
-        )
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"Invalid calibration bundle: {exc}") from exc
-    if not isinstance(bundle.friction_model, str) or not isinstance(bundle.friction_params, dict):
-        raise ValueError("Expected a friction_model name and a friction_params object")
-    offsets = bundle.joint_offset_rad
-    if bundle.observable_mask is not None:
-        offsets = np.where(bundle.observable_mask, offsets, 0.0)
-    return PlantConfig(
+    config = plant_config_from_params(data)
+    return replace(
+        config,
         mjcf=mjcf,
         halt_on_violation=True,
-        delay_steps=bundle.delay_steps,
-        armature=bundle.armature,
-        payload=payload,
-        registered_payload=payload if register_payload else None,
-        joint_offset_rad=offsets,
-        friction_model=bundle.friction_model,
-        friction_params=bundle.friction_params,
-        bias_torque_nm=data.get("bias_torque_nm"),
-        command_lpf_cutoff_hz=data.get("command_lpf_cutoff_hz"),
+        registered_payload=config.payload if register_payload else None,
     )
 
 

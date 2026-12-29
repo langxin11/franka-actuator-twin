@@ -36,6 +36,11 @@ from franka_twin.sim.plant import (
     frames_to_run_data,
     solve_friction_box_qp,
 )
+from franka_twin.sim.report import (
+    evaluate_run_against_params,
+    render_calibration_report_md,
+    render_eval_report_md,
+)
 from franka_twin.sim.synthetic import (
     cad_scaled_dm4310_payload,
     default_m1_friction_params,
@@ -74,6 +79,7 @@ __all__ = [
     "evaluate_l2_open_loop",
     "evaluate_l3_closed_loop",
     "evaluate_model_suite",
+    "evaluate_run_against_params",
     "frames_to_run_data",
     "generate_bidirectional_pulse_run",
     "generate_chirp_run",
@@ -85,6 +91,8 @@ __all__ = [
     "geodesic_rotation_error_deg",
     "grouped_joint_summary",
     "inertia_3x3_to_mj_fullinertia",
+    "render_calibration_report_md",
+    "render_eval_report_md",
     "resolve_menagerie_xml",
     "rot_z",
     "run_m1_offline_experiment",

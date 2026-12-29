@@ -1,5 +1,6 @@
 """Core data structures, hardware profiles, and unified HDF5 Run schema."""
 
+from franka_twin.core.export_load import export_calibrated_load
 from franka_twin.core.profile import (
     RobotProfile,
     check_profile_wheel_compatibility,
@@ -50,6 +51,7 @@ __all__ = [
     "check_run_continuity",
     "configure_logging",
     "detect_installed_franky_server_version",
+    "export_calibrated_load",
     "fmt_duration",
     "is_run_dir",
     "load_profile",

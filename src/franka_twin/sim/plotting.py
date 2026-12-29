@@ -439,10 +439,12 @@ def plot_m2_friction_and_l1_l2_l3(
     joint_index: int = 3,
     out_base: Path = Path("fig5"),
 ) -> list[str]:
-    """Plot M0-M4 L1 grouped RMSE, L2 horizon MAE, and L3 closed-loop overlay on test_final."""
+    """Plot grouped L1 RMSE, L2 horizon MAE and an L3 overlay for a scored Run."""
     mplt = _try_import_maniplot()
     colors = _palette(mplt)
-    names = [k for k in ("M0", "M1", "M2", "M3", "M4") if k in test_suite]
+    baseline = "Nominal" if "Nominal" in test_suite else "M0"
+    label = "Run" if baseline == "Nominal" else "test_final"
+    names = list(test_suite) if baseline == "Nominal" else sorted(test_suite)
 
     with _style_ctx(mplt):
         fig, axes = plt.subplots(1, 3, figsize=(7.16, 2.50), constrained_layout=True)
@@ -452,11 +454,11 @@ def plot_m2_friction_and_l1_l2_l3(
         x = np.arange(len(names))
         w = 0.34
         j14 = [
-            float(test_suite[n]["l1"].rmse_nm["j1_j4"]) if test_suite[n]["l1"].rmse_nm is not None else 0.0
+            float(test_suite[n]["l1"].rmse_nm["j1_j4"]) if test_suite[n]["l1"].rmse_nm is not None else np.nan
             for n in names
         ]
         j57 = [
-            float(test_suite[n]["l1"].rmse_nm["j5_j7"]) if test_suite[n]["l1"].rmse_nm is not None else 0.0
+            float(test_suite[n]["l1"].rmse_nm["j5_j7"]) if test_suite[n]["l1"].rmse_nm is not None else np.nan
             for n in names
         ]
         ax.bar(x - w / 2, j14, width=w, color=colors[0], label="J1–J4")
@@ -464,14 +466,16 @@ def plot_m2_friction_and_l1_l2_l3(
         ax.set_xticks(x)
         ax.set_xticklabels([f"{n}*" if n == winner_name else n for n in names], fontsize=6.5)
         ax.set_ylabel(r"L1 RMSE (N$\cdot$m)")
-        ax.set_title("L1 torque (test_final)")
+        ax.set_title(f"L1 torque ({label})")
         ax.grid(True, axis="y", alpha=0.25, linewidth=0.5)
         ax.legend(loc="upper right", frameon=True, fontsize=6.0)
 
         # (b) L2 open-loop endpoint MAE across horizons (M0 vs winner)
         ax = axes[1]
         horizons = [100, 500, 1000]
-        compare = ["M0", winner_name] if winner_name != "M0" else ["M0"]
+        compare = [winner_name]
+        if baseline in test_suite and baseline != winner_name:
+            compare.insert(0, baseline)
         for idx_m, m_name in enumerate(compare):
             vals = []
             for h_ms in horizons:
@@ -490,7 +494,7 @@ def plot_m2_friction_and_l1_l2_l3(
         ax.set_xticks(horizons)
         ax.set_xlabel("Horizon (ms)")
         ax.set_ylabel("L2 endpoint MAE (deg)")
-        ax.set_title("L2 open-loop (test_final)")
+        ax.set_title(f"L2 open-loop ({label})")
         ax.grid(True, alpha=0.25, linewidth=0.5)
         ax.legend(loc="upper left", frameon=True, fontsize=6.0)
 
@@ -500,16 +504,19 @@ def plot_m2_friction_and_l1_l2_l3(
             seg = test_suite[winner_name]["l3"].segment
             t = test_run.arrays["t_abs"][seg.start : seg.end] - test_run.arrays["t_abs"][seg.start]
             q_true = test_run.arrays["q"][seg.start : seg.end, joint_index]
-            if "M0" in l3_overlays:
-                err_m0 = np.rad2deg(l3_overlays["M0"][:, joint_index] - q_true)
-                ax.plot(t, err_m0, "--", color=colors[3], linewidth=1.0, label="M0 error")
+            if baseline != winner_name and baseline in l3_overlays:
+                err_m0 = np.rad2deg(l3_overlays[baseline][:, joint_index] - q_true)
+                ax.plot(t, err_m0, "--", color=colors[3], linewidth=1.0, label=f"{baseline} error")
             err_win = np.rad2deg(l3_overlays[winner_name][:, joint_index] - q_true)
             ax.plot(t, err_win, "-", color=colors[2], linewidth=1.1, label=f"{winner_name} error")
         ax.set_xlabel("Time (s)")
         ax.set_ylabel(rf"J{joint_index + 1} error (deg)")
-        ax.set_title("L3 closed-loop (test_final)")
+        ax.set_title(f"L3 closed-loop ({label})")
         ax.grid(True, alpha=0.25, linewidth=0.5)
-        ax.legend(loc="best", frameon=True, fontsize=6.0)
+        if ax.lines:
+            ax.legend(loc="best", frameon=True, fontsize=6.0)
+        else:
+            ax.text(0.5, 0.5, "L3 unavailable", ha="center", transform=ax.transAxes)
 
         if mplt is not None:
             mplt.add_panel_labels(axes)

@@ -29,11 +29,14 @@ from franka_twin.ident.payload import (
     identify_dynamic_inertia,
     identify_static_payload,
 )
-from franka_twin.robot.safety import get_joint_limits
-from franka_twin.sim.controllers import JointImpedanceConfig
 from franka_twin.sim.dynamics import RigidBodyModel
 from franka_twin.sim.eval import evaluate_model_suite
 from franka_twin.sim.plant import PlantConfig
+from franka_twin.sim.report import (
+    _controller_from_run_meta,
+    _serialize_eval_entry,
+    render_calibration_report_md,
+)
 
 
 def _load_optional_run(path: Path) -> RunData | None:
@@ -61,24 +64,6 @@ def _command_cutoff(run: RunData) -> float | None:
     if not np.isfinite(cutoff) or cutoff <= 0:
         raise ValueError("command_lpf_cutoff_hz must be finite and positive")
     return cutoff
-
-
-def _controller_from_run_meta(run: RunData, robot_model: str) -> JointImpedanceConfig | None:
-    if run.meta.get("reference_active") is not True:
-        return None
-    if "stiffness" not in run.meta or "damping" not in run.meta:
-        return None
-    kp = np.asarray(run.meta["stiffness"], dtype=np.float64)
-    kd = np.asarray(run.meta["damping"], dtype=np.float64)
-    lower, upper = get_joint_limits(robot_model)  # type: ignore[arg-type]
-    return JointImpedanceConfig(
-        stiffness=kp,
-        damping=kd,
-        lower_joint_limits=lower,
-        upper_joint_limits=upper,
-        compensate_coriolis=bool(run.meta.get("compensate_coriolis", False)),
-        max_delta_tau=float(run.meta.get("max_delta_tau", 10.0)),
-    )
 
 
 def _select_best_model(val_eval: dict[str, dict[str, Any]]) -> str:
@@ -111,38 +96,6 @@ def _json_safe(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_json_safe(v) for v in obj]
     return obj
-
-
-def _serialize_eval_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    l1 = entry["l1"]
-    l2 = entry["l2"]
-    l3 = entry["l3"]
-    return {
-        "l1": {
-            "rmse_nm": l1.rmse_nm,
-            "valid_windows": l1.valid_windows,
-            "total_windows": l1.total_windows,
-            "excluded_fraction": l1.excluded_fraction,
-        },
-        "l2": {
-            "horizons": l2.horizons,
-            "window_mae_deg": l2.window_mae_deg,
-            "full_valid_duration_s": l2.full_valid_duration_s,
-            "full_failure_reason": l2.full_failure_reason,
-        },
-        "l3": {
-            "scorable": l3.scorable,
-            "reason": l3.reason,
-            "completion_rate": l3.completion_rate,
-            "q_rmse_deg": l3.q_rmse_deg,
-            "dq_rmse_rad_s": l3.dq_rmse_rad_s,
-            "tau_cmd_rmse_nm": l3.tau_cmd_rmse_nm,
-            "flange_rmse_mm": l3.flange_rmse_mm,
-            "tcp_rmse_mm": l3.tcp_rmse_mm,
-            "rotation_rms_deg": l3.rotation_rms_deg,
-            "rotation_peak_deg": l3.rotation_peak_deg,
-        },
-    }
 
 
 def _eval_dict_for_select(raw_suite: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -576,4 +529,5 @@ def run_offline_calibration(
     (out / "calibrated_params.json").write_text(
         json.dumps(_json_safe(calibrated_params), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    (out / "report.md").write_text(render_calibration_report_md(report), encoding="utf-8")
     return report

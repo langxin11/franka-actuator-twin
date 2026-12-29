@@ -11,8 +11,10 @@ from typing import Any
 import mujoco as mj
 import numpy as np
 
+from franka_twin.core.export_load import payload_from_dict
 from franka_twin.core.run import DATASET_PATHS, RunData
 from franka_twin.ident.friction import FrictionModelName
+from franka_twin.robot.runtime import CalibratedParameters
 from franka_twin.robot.safety import PayloadSpec, RobotModel
 from franka_twin.sim.dynamics import (
     FR3_TORQUE_LIMITS,
@@ -55,6 +57,42 @@ class PlantConfig:
     command_lpf_cutoff_hz: float | None = None
     halt_on_violation: bool = False
     mjcf: Path | None = None
+
+
+def plant_config_from_params(data: dict[str, Any]) -> PlantConfig:
+    """Load a calibration for replay, with physical payload and bare registration."""
+    try:
+        load = data["payload"]
+        payload = None if load is None else payload_from_dict(load)
+        # Runtime validation requires an explicit load even for an unloaded arm.
+        bundle = CalibratedParameters(
+            robot_model=data.get("robot_model", "panda"),
+            delay_steps=data["delay_steps"],
+            payload=payload or PayloadSpec(0.0, (0.0,) * 3, (0.0,) * 9),
+            joint_offset_rad=data["joint_offset_rad"],
+            observable_mask=data.get("observable_mask"),
+            armature=data.get("armature"),
+            friction_model=data["friction_model"],
+            friction_params=data["friction_params"],
+        )
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Invalid calibration bundle: {exc}") from exc
+    if not isinstance(bundle.friction_model, str) or not isinstance(bundle.friction_params, dict):
+        raise ValueError("Expected a friction_model name and a friction_params object")
+    offsets = bundle.joint_offset_rad
+    if bundle.observable_mask is not None:
+        offsets = np.where(bundle.observable_mask, offsets, 0.0)
+    return PlantConfig(
+        robot_model=bundle.robot_model,
+        delay_steps=bundle.delay_steps,
+        armature=bundle.armature,
+        payload=payload,
+        joint_offset_rad=offsets,
+        friction_model=bundle.friction_model,
+        friction_params=bundle.friction_params,
+        bias_torque_nm=data.get("bias_torque_nm"),
+        command_lpf_cutoff_hz=data.get("command_lpf_cutoff_hz"),
+    )
 
 
 def box_qp_kkt_residual(M, w, f, lower, upper) -> float:

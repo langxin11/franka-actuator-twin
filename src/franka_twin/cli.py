@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from shlex import join, quote
+from typing import Literal
 
 from rich.console import Console
 
@@ -133,6 +134,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Conservative joint excitation amplitude in rad (default: 0.25).",
     )
     p_collect.add_argument(
+        "--fourier-window",
+        choices=["sin4", "flat_top"],
+        default="sin4",
+        help="Fourier excitation envelope (default: sin4).",
+    )
+    p_collect.add_argument(
         "--velocity-scale",
         type=float,
         default=0.35,
@@ -170,6 +177,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--no-neural", action="store_true", help="Skip M5 PyTorch neural friction training.")
     p_cal.add_argument("--full-inertia", action="store_true", help="Fit full 6D COM inertia from dynamic tau_J.")
     p_cal.add_argument("--no-plot", action="store_true", help="Skip generating M2 figures.")
+
+    p_eval = sub.add_parser("eval", help="Compare a calibration with bare-arm M0 on a held-out Run.")
+    p_eval.add_argument("--run", required=True, type=Path, help="Run v2 directory.")
+    p_eval.add_argument("--params", required=True, type=Path, help="Path to calibrated_params.json.")
+    p_eval.add_argument("--output", required=True, type=Path, help="Evaluation report directory.")
+    p_eval.add_argument("--plot", action="store_true", help="Save comparison figures.")
+
+    p_export = sub.add_parser("export-load", help="Export Desk, URDF and MJCF payload values.")
+    p_export.add_argument("--params", required=True, type=Path, help="Path to calibrated_params.json.")
+    p_export.add_argument("--output", required=True, type=Path, help="Deployment file directory.")
+    p_export.add_argument("--tool-name", default="calibrated_tool", help="MJCF tool body name.")
 
     p_off = sub.add_parser(
         "joint-offset",
@@ -337,6 +355,7 @@ def _cmd_collect(
     yes: bool = False,
     resume: bool = False,
     verbose: bool = False,
+    fourier_window: Literal["sin4", "flat_top"] = "sin4",
 ) -> int:
     import numpy as np
 
@@ -380,6 +399,7 @@ def _cmd_collect(
                 f"{profile.name} ({profile.robot_model}, server_v{profile.server_version})",
             ),
             ("Control", profile.control_mode),
+            ("Fourier window", fourier_window),
             ("Mode", ("Simulation" if sim else "Live") if execute else "Dry-run"),
         ],
     )
@@ -426,6 +446,7 @@ def _cmd_collect(
         profile.ready_rad,
         duration_s=8.0,
         amplitude=0.18,
+        window=fourier_window,
         lower_limits=lower + 0.05,
         upper_limits=upper - 0.05,
     )
@@ -480,6 +501,7 @@ def _cmd_collect(
         dwell_profile=dwell_prof,
         step_joints=tuple(int(j) for j in step_joints) if step_joints is not None else None,
         fourier_amplitude_rad=float(fourier_amplitude),
+        fourier_window=fourier_window,
         velocity_scale=float(velocity_scale),
         accel_scale=float(accel_scale),
         overwrite=bool(overwrite),
@@ -525,6 +547,8 @@ def _cmd_collect(
             "--velocity-scale", str(velocity_scale), "--accel-scale", str(accel_scale),
         ]
         cmd.append("--sim" if sim else "--approve-collision-behavior")
+        if fourier_window != "sin4":
+            cmd.extend(["--fourier-window", fourier_window])
         if dwell_profile_path:
             cmd.extend(["--dwell-profile", dwell_profile_path])
         if step_joints:
@@ -557,6 +581,64 @@ def _cmd_calibrate(
         generate_plots=not no_plot,
     )
     _show_calibration(report, "Offline calibration")
+    return 0
+
+
+def _cmd_eval(run: Path, params: Path, output: Path, plot: bool) -> int:
+    from franka_twin.sim.report import evaluate_run_against_params, score_cells
+
+    report = evaluate_run_against_params(run, params, output, generate_plots=plot)
+    coverage = report["coverage"]
+    print_kv_panel(
+        "Offline evaluation",
+        [
+            ("Run", str(run)),
+            (
+                "Capture",
+                f"{coverage['num_samples']} samples, {fmt_duration(coverage['duration_s'])}",
+            ),
+            ("Calibrated", f"{report['friction_model']}, {report['delay_steps']} ticks"),
+            ("Output", str(output)),
+        ],
+    )
+    print_status_table(
+        "All-7 · L1 torque RMSE (N·m), L2 endpoint MAE (°), L3 position RMSE (°)",
+        ("Model", "L1", "L2 100 ms", "500 ms", "1 s", "L3"),
+        [[name, *score_cells(scores)] for name, scores in report["models"].items()],
+        right_align=range(1, 6),
+    )
+    for warning in report["warnings"]:
+        logger.warning("%s", warning)
+    print_next_steps(
+        [
+            ("Read report", f"cat {quote(str(output / 'report.md'))}"),
+            ("Inspect scores", f"python -m json.tool {quote(str(output / 'eval_report.json'))}"),
+        ]
+    )
+    return 0
+
+
+def _cmd_export_load(params: Path, output: Path, tool_name: str) -> int:
+    from franka_twin.core import export_calibrated_load
+
+    desk = export_calibrated_load(params, output, tool_name=tool_name)
+    source = desk["inertia_source"]
+    print_kv_panel(
+        "Payload export",
+        [
+            ("Tool", f"{tool_name} ({desk['robot_model']})"),
+            ("Mass", f"{desk['mass_kg']:g} kg"),
+            ("Inertia", source if source == "full_dynamic" else f"{source} (approximate)"),
+            ("Approval", "Approved" if desk["approved"] else "Unapproved"),
+            ("Output", str(output)),
+        ],
+    )
+    print_next_steps(
+        [
+            ("Review checklist", f"cat {quote(str(output / 'deploy_summary.md'))}"),
+            ("Registration", desk["anti_double_load_note"]),
+        ]
+    )
     return 0
 
 
@@ -972,6 +1054,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             dwell_profile_path=args.dwell_profile,
             step_joints=args.step_joints,
             fourier_amplitude=args.fourier_amplitude,
+            fourier_window=args.fourier_window,
             velocity_scale=args.velocity_scale,
             accel_scale=args.accel_scale,
             overwrite=args.overwrite,
@@ -988,6 +1071,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.full_inertia,
             args.no_plot,
         )
+    if args.command in ("eval", "export-load"):
+        try:
+            if args.command == "eval":
+                return _cmd_eval(args.run, args.params, args.output, args.plot)
+            return _cmd_export_load(args.params, args.output, args.tool_name)
+        except (ValueError, OSError, RuntimeError) as exc:
+            logger.error("%s", exc)
+            return 2
     if args.command == "joint-offset":
         return _cmd_joint_offset(
             args.dwell_run,
