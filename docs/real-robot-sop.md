@@ -12,11 +12,11 @@
 
 | 检查对象 | 当前事实 | 放行前应满足 |
 |---|---|---|
-| 连接 | [CLI](../src/franka_twin/cli.py) 的 `doctor --host` 会构造 `FrankaClient`。上游 `franky` 的 `src/robot.cpp` 中 `Robot` 构造时会调用 `setCollisionBehavior`。`python/bind_robot.cpp` 默认传入 `default_torque_threshold=20.0`（N·m）与 `default_force_threshold=30.0`（N）。两者是库默认参数，不代表现场批准值 | **连接会写入碰撞行为**。不得把 README 的带地址示例当作只读检查。连接前核准设备、碰撞参数及写入影响，无法保证时不连接 |
+| 连接 | [CLI](../src/franka_twin/cli.py) 的 `doctor --host` 和[裸臂检查脚本](../examples/check_panda.py)的带地址模式都会构造 [FrankaClient](../src/franka_twin/robot/client.py)。默认传入 `default_torque_threshold=20.0`（N·m）与 `default_force_threshold=30.0`（N）。现场批准值需单独核对。 | **连接会写入碰撞行为**。连接前核准设备、碰撞参数及写入影响，无法保证时不连接。 |
 | 状态 | [read_snapshot](../src/franka_twin/robot/client.py) 已按安装版绑定读取 `robot.has_errors`、`current_errors`、`last_motion_errors` 及各命名标志 | 离线回归已覆盖有错、无错两种状态；现场仍需在首连时复核 |
 | 采集 | [TorqueRunRecorder](../src/franka_twin/robot/recorder.py) 已按 `O_T_EE.matrix.ravel(order="F")` 转换并校验首帧、末帧、1 kHz 连续性与回调异常 | 现场首段采集前仍需在回环或低动态试跑确认无缺拍、无溢出 |
 | 运动 | `move_joints_torque` 已分离 `recover_from_errors()`，强制启用 `stride=1` 预检、工具碰撞盒、官方速度/加速度缩放、五态停止状态机与停后静止核验 | 每次启动仍须人工核对起点、目标、增益、净空与急停 |
-| 命令行 | `collect --execute`（纯力矩分阶段编排 + 逐段 TTY 确认）与 `handeye capture` / `auto`（D435i 静止抓帧 + 自动冻结字典）均已实现，默认保持 dry-run | 真机执行必须显式传入 `--approve-collision-behavior`，严禁在真机绕过逐段确认 |
+| 命令行 | `collect` 不带 `--execute` 时只做离线预检。`handeye capture` 和 `handeye auto` 是采集入口，复算已有数据使用 `handeye solve` | 真机执行必须显式传入 `--approve-collision-behavior`，严禁在真机绕过逐段确认 |
 
 **真机控制白名单**为 `JointImpedanceTracker`、`CartesianImpedanceTracker`、`CRISPTracker`、`SimpleTorqueMotion`、`TorqueStopMotion`。从首次动作到退出均用纯力矩模式和 `RealtimeConfig.Enforce`。禁止 `JointMotion`、`CartesianMotion`、`JointWaypointMotion`、`CartesianWaypointMotion`、`JointVelocityMotion`、`CartesianVelocityMotion` 及 franky/libfranka 其他原生位置、速度生成器。严禁为排错临时切换。定制负载下 Panda 可能抖振或触发反射。
 
@@ -62,16 +62,18 @@ grep -E 'Max locked memory|Max realtime priority' /proc/$$/limits
 | FR3 5.7.2 | [9](https://timschneider42.github.io/franky/whl/by-robot-server-version/9/franky-control/) | `+libfranka.0.17.0` |
 | FR3 5.9.0 | [10](https://timschneider42.github.io/franky/whl/by-robot-server-version/10/franky-control/) | `+libfranka.0.21.3` |
 
-**Panda** 在本仓根目录按 [pyproject.toml](../pyproject.toml) 和 [uv.lock](../uv.lock) 同步。分发名为 `franky-control`，导入名为 `franky`。
+**Panda** 在仓库根目录按 [pyproject.toml](../pyproject.toml) 和 [uv.lock](../uv.lock) 准备环境。分发名为 `franky-control`，导入名为 `franky`。在连接设备前完成依赖同步，后续用 `uv run --no-sync` 复用已核验的环境。更换机型、锁文件或所需依赖后重新同步并核验。
+
+下面以基础环境为例。需要本机回环或相机采集时，把第一条命令换成 `uv sync --locked --extra fci --extra handeye`。完整可选测试用 `uv sync --locked --all-extras`。请在同一次同步中指定需要保留的全部可选依赖。
 
 ```bash
-uv sync --locked --group dev
+uv sync --locked
 uv run --no-sync python -c "import sys, franky; from importlib.metadata import version; print(sys.version, version('franky-control'), franky.__file__)"
 uv run --no-sync pytest -m "" -ra
 uv run --no-sync franka-twin doctor
 ```
 
-检查 Python 为 3.12、包为 `2.1.0+libfranka.0.9.2`，模块路径应位于本环境的 `site-packages`。如需可选项，将同步命令换为 `uv sync --locked --group dev --extra neural --extra handeye`。`doctor` 不带地址只报告导入，缺包也可能返回 0，须逐项看输出。此命令不验证实时权限、网络、碰撞行为或机器人状态。
+检查 Python 为 3.12、包为 `2.1.0+libfranka.0.9.2`，模块路径应位于本环境的 `site-packages`。用 `-ra` 核对跳过的测试，未运行的项目不能记为通过。不带地址的 `doctor` 检查包导入、wheel 版本和实时内核标志。缺包时也可能返回 0，请逐项核对输出。此命令不验证实时权限、网络、碰撞行为或机器人状态。
 
 **FR3** 使用单独工作副本与虚拟环境。在该副本替换原有的索引和源映射，不追加重复的 TOML 表。以下以 Server 10 为例，其他版本同步更新索引名称、URL 末段和源引用。详见 [uv 显式索引](https://docs.astral.sh/uv/concepts/indexes/)。
 
@@ -91,7 +93,13 @@ franky-control = { index = "franky-server-10" }
 
 ### 3.1 不接机器人即可复核的最小试验
 
-**预演 Panda 请使用[本仓的同步步进服务](panda-server.md)**，可选依赖 `fci` 锁定了支持 Server 5 的源码版本。以下独立示例用于排查上游通信协议，使用上游自带的 FR3 模型。指定协议只改变 FCI 通信。[franky-sim 1.0.4](https://pypi.org/project/franky-sim/1.0.4/) 固定使用 Server 10，不能直接用于本仓的 Server 5 客户端。
+**预演 Panda** 时先按第 2 节安装 `fci`，停止占用回环端口的服务，再运行[本机采集脚本](../examples/panda_step.py)。需要分开调试服务端和客户端时，参见[同步步进指南](panda-server.md)。
+
+```bash
+uv run --no-sync examples/panda_step.py
+```
+
+以下独立示例用于排查上游通信协议，使用上游自带的 FR3 模型。指定协议只改变 FCI 通信。[franky-sim 1.0.4](https://pypi.org/project/franky-sim/1.0.4/) 固定使用 Server 10，不能直接用于本仓的 Server 5 客户端。
 
 以下示例使用本仓相同的 Server 5 wheel，固定模拟器源码提交为 `3b2423f0580432dc291daaf4cd86bcd31c71b7de`。在 Linux x86-64 上用 **Bash** 整段执行。uv 用内联依赖创建独立脚本环境，不使用仓库配置，不写项目锁文件。首次需访问包索引与 GitHub。Server 5–9 的模拟模型库需本地 C 编译器，首次编译产物默认缓存在 `~/.cache/franky-sim`。服务器和客户端都限定为回环地址，端口被占用就停止检查。示例只在仿真上执行一次阻尼停止。
 

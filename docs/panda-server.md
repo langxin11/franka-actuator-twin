@@ -6,31 +6,50 @@
 
 使用 Linux x86-64、Python 3.12、可用的 C 编译器（`cc`）和项目默认的 Panda Server 5 客户端。首次安装需要下载依赖。`fci` 锁定了支持多协议的 `franky-sim` 源码版本。
 
-在项目根目录打开两个终端。第一个终端运行下面的命令，看到 `ready at 127.0.0.1:1337` 后保持运行。
+### 用脚本完成一次采集
+
+在仓库根目录运行 [panda_step.py](../examples/panda_step.py)。脚本在本机启动服务、采集 J4 正负阶跃、严格回读记录，再关闭服务。如果已有进程占用 `127.0.0.1:1337`，请先停止该服务。
+
+```bash
+uv run --extra fci examples/panda_step.py
+```
+
+脚本会打印两个 Run 目录。将其中一个路径传给[阶跃分析脚本](../examples/step_latency.py)，无需重启模拟器。下面的 `<时间戳>` 请替换为实际值。
+
+```bash
+uv run --no-sync examples/step_latency.py "outputs/sim_j4_<时间戳>/steps/step_j4_pos"
+```
+
+### 分别调试服务端和客户端
+
+如需保留服务状态，改用两个终端，均在仓库根目录运行。第一个终端启动服务，看到 `ready at 127.0.0.1:1337` 后保持运行。
 
 ```bash
 uv run --extra fci franka-twin panda-server
 ```
 
-第二个终端检查空闲状态和三项质量。默认裸臂应显示 `Idle`、无错误，`m_ee`、`m_load`、`m_total` 均为零。再用裸臂配置采集 J4 正负阶跃，`--step-joints` 从 0 编号。每次采集请指定新目录。
+第二个终端用 `--no-sync` 复用同一环境。先检查空闲状态和三项质量。默认裸臂应显示 `Idle`、无错误，`m_ee`、`m_load`、`m_total` 均为零。确认后再采集 J4 正负阶跃。`--step-joints` 从 0 编号，每次采集请指定新目录。
 
 ```bash
-uv run --extra fci franka-twin doctor --sim --host 127.0.0.1
-uv run --extra fci franka-twin collect --sim --host 127.0.0.1 \
+uv run --no-sync franka-twin doctor --sim --host 127.0.0.1
+uv run --no-sync franka-twin collect --sim --host 127.0.0.1 \
   --profile configs/bare.yaml --stages step --step-joints 3 \
   --session outputs/panda_sim_j4 --execute --yes
 ```
 
-在首个终端按 Ctrl+C 退出。空闲、停止和重新连接均保留物理状态、滤波器、延迟队列和登记负载。要从初态开始新实验，请重启服务。端口被占用时启动失败，不会自动改用其他地址。运行下列回环测试前也需先停止服务。
+在第一个终端按 Ctrl+C 退出。空闲、停止和重新连接均保留物理状态、滤波器、延迟队列和登记负载。要从初态开始新实验，请重启服务。
+
+### 只运行服务端回归
+
+停止独立的服务后执行下面的命令。`-m ""` 取消默认筛选，包含需要绑定回环端口的集成测试。
 
 ```bash
-uv sync --group dev --extra fci
-.venv/bin/python -m pytest -m "" tests/test_panda_server.py
+uv run --extra fci pytest -m "" tests/test_panda_server.py -ra
 ```
 
 ## 使用自己的模型
 
-`--mjcf`、`--params` 和 `--q` 均可单独使用。以下示例假设自定义文件为 `./panda.xml`，辨识文件来自 `sim2sim --suite m2`。也可替换为 `calibrate` 导出的同名文件。
+`--mjcf`、`--params` 和 `--q` 均可单独使用。以下示例假设自定义文件为 `./panda.xml`，辨识文件来自指定了固定输出目录的 `sim2sim --suite m2`。使用[标定脚本](../experiments/calibrate.py)时，将 `--params` 换成该次输出目录中的 `calibrated_params.json`。
 
 ```bash
 uv run --extra fci franka-twin panda-server --mjcf ./panda.xml \
