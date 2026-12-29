@@ -192,6 +192,7 @@ def client(monkeypatch, rb):
     return FrankaClient(robot=robot, host="127.0.0.1", sim=True)
 
 
+@pytest.mark.integration
 def test_approved_campaign_and_offline_rescore(client, params, tmp_path, monkeypatch, capsys):
     prompts = []
     preflights = []
@@ -329,6 +330,7 @@ def test_cli_offline_and_refusals(params, tmp_path, monkeypatch):
     connect.assert_not_called()
 
 
+@pytest.mark.integration
 def test_cli_sim_yes(client, params, tmp_path, monkeypatch):
     connect = Mock(return_value=client)
     monkeypatch.setattr("franka_twin.robot.FrankaClient", connect)

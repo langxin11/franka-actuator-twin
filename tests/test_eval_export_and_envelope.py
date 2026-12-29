@@ -81,6 +81,7 @@ def test_window_validation():
             build_fourier_trajectory(np.zeros(7), window="flat_top", taper_fraction=fraction)
 
 
+@pytest.mark.integration
 def test_campaign_fourier_window(tmp_path, client):
     parser = cli.build_parser()
     assert parser.parse_args(["collect"]).fourier_window == "sin4"
@@ -210,6 +211,7 @@ def test_export_rejects_invalid_payload(params, tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.integration
 def test_evaluate_matching_run(params, tmp_path, capsys):
     run = generate_fourier_run(
         load_profile("configs/bare.yaml"),
@@ -226,9 +228,10 @@ def test_evaluate_matching_run(params, tmp_path, capsys):
     )
     run_dir = save_run(tmp_path / "held out", run)
     out = tmp_path / "eval"
-    report = evaluate_run_against_params(run_dir, params, out, generate_plots=True)
-    saved = json.loads((out / "eval_report.json").read_text())
-    assert saved == report
+    args = ["eval", "--run", str(run_dir), "--params", str(params), "--output", str(out), "--plot"]
+    assert cli.main(args) == 0
+    assert "Next steps" in capsys.readouterr().out
+    report = json.loads((out / "eval_report.json").read_text())
     assert report["figures"] and all(Path(f).is_file() for f in report["figures"])
     c = report["coverage"]
     assert c["continuity_ok"] and c["duration_s"] == 1.25 and c["num_samples"] == 1251
@@ -243,18 +246,9 @@ def test_evaluate_matching_run(params, tmp_path, capsys):
     assert calibrated["l2"]["horizons"]["1000"]["endpoint_mae_deg"]["all_7"] < 1e-6
     assert calibrated["l3"]["scorable"] and calibrated["l3"]["q_rmse_deg"]["all_7"] < 1e-6
     md = (out / "report.md").read_text()
-    assert md == render_eval_report_md(saved)
+    assert md == render_eval_report_md(report)
     for token in ["Nominal", "Calibrated", "J1–J4", "J5–J7", "All-7", "| J7 |", "Warnings"]:
         assert token in md
-
-    dest = tmp_path / "cli"
-    assert (
-        cli.main(["eval", "--run", str(run_dir), "--params", str(params), "--output", str(dest)])
-        == 0
-    )
-    assert "Next steps" in capsys.readouterr().out
-    assert (dest / "report.md").is_file()
-    assert json.loads((dest / "eval_report.json").read_text())["models"] == report["models"]
 
 
 def test_eval_bare_and_missing_reference(params, tmp_path):
@@ -264,6 +258,7 @@ def test_eval_bare_and_missing_reference(params, tmp_path):
     data.update(payload=None, warnings=["Check calibration"])
     params.write_text(json.dumps(data))
     report = evaluate_run_against_params(path, params, tmp_path)
+    assert json.loads((tmp_path / "eval_report.json").read_text()) == report
     assert not report["models"]["Calibrated"]["l3"]["scorable"]
     assert "Check calibration" in report["warnings"]
     assert "reference_active" in (tmp_path / "report.md").read_text()

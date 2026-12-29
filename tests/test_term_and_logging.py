@@ -111,6 +111,7 @@ def test_doctor(capsys):
     assert "Running doctor" in diagnostics and "REFUSED" in diagnostics
 
 
+@pytest.mark.integration
 def test_collect_dry_run(capsys):
     assert cli.main(["collect", "--profile", "configs/bare.yaml"]) == 0
     output = capsys.readouterr().out

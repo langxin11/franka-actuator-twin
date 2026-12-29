@@ -192,6 +192,7 @@ def test_missing_gripper_fallback(profile, monkeypatch, capsys):
     assert "fallback_collision_box_m" in output and "[gripper]" in output
 
 
+@pytest.mark.integration
 def test_custom_tool_mjcf(profile, monkeypatch, tmp_path, capsys):
     # An explicit file takes precedence even if the companion package is present.
     monkeypatch.setitem(sys.modules, GRIPPER, SimpleNamespace())
@@ -344,6 +345,7 @@ def test_gripper_playback(profile, gripper_scene, monkeypatch):
 
 
 @pytest.mark.skipif(importlib.util.find_spec(GRIPPER) is None, reason="optional [gripper] extra")
+@pytest.mark.integration
 def test_real_gripper(profile):
     spec, qpos, mode = build_preview_scene(profile)
     assert mode == "gripper" and spec.geom("tool_box") is None
@@ -451,6 +453,7 @@ def test_count_colliding_frames_even_after_first_failure(profile, monkeypatch):
         (["--poses", POSES, "--board-pos", "0.5,0.0,0.01"], "Hand-eye tour"),
     ],
 )
+@pytest.mark.integration
 def test_cli_check_only(args, expected, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "mujoco.studio", None)
     assert cli.main(["preview", "--profile", PROFILE, *args, "--check-only"]) == 0
@@ -465,6 +468,10 @@ def test_preview_parser_and_rejection():
     assert not parser.parse_args(["panda-server"]).preview
     assert parser.parse_args(["preview"]).port == 8765
     assert cli.main(["preview", "--stages", "ready", "--board-pos", "1,2", "--check-only"]) == 2
+
+
+@pytest.mark.integration
+def test_preview_rejects_excessive_fourier_speed():
     assert (
         cli.main(["preview", "--stages", "fourier", "--velocity-scale", "0.001", "--check-only"])
         == 1

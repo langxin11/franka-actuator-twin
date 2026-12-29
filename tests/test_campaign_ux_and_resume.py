@@ -62,6 +62,7 @@ def client(monkeypatch):
     return FrankaClient(host="127.0.0.1", sim=True, robot=robot)
 
 
+@pytest.mark.integration
 def test_stage_level_confirmation_runs_subruns_continuously(client, tmp_path):
     cfg = CampaignConfig(
         load_profile(BARE_PROFILE),
@@ -268,6 +269,7 @@ def test_cli_resume_flags(tmp_path):
     assert cli.main(["collect", "--resume", "--execute"]) == 2
 
 
+@pytest.mark.integration
 def test_cli_resume_and_logging(tmp_path, client, monkeypatch, capsys):
     monkeypatch.setattr("franka_twin.robot.FrankaClient", Mock(return_value=client))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -308,6 +310,7 @@ def test_declining_return_to_ready_prevents_motion(tmp_path, client):
     assert client.robot.move_calls == []
 
 
+@pytest.mark.integration
 def test_cli_sim_yes_creates_log(tmp_path, client, monkeypatch):
     monkeypatch.setattr("franka_twin.robot.FrankaClient", Mock(return_value=client))
     assert cli.main([*sim_args(tmp_path), "--yes"]) == 0
