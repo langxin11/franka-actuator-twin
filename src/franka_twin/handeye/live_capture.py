@@ -84,10 +84,23 @@ class RealSenseCameraBackend:
                 "Install optional [handeye] extra (`uv sync --extra handeye`) for D435i capture."
             ) from exc
 
+        ctx = rs.context()
+        if len(ctx.query_devices()) == 0:
+            raise RuntimeError(
+                "No Intel RealSense USB camera detected. Connect the D435i over USB and retry."
+            )
+
         pipeline = rs.pipeline()
         cfg = rs.config()
         cfg.enable_stream(rs.stream.color, self.width, self.height, rs.format.bgr8, self.fps)
-        profile = pipeline.start(cfg)
+        try:
+            profile = pipeline.start(cfg)
+        except RuntimeError as exc:
+            if "No device connected" in str(exc):
+                raise RuntimeError(
+                    "No Intel RealSense USB camera detected. Connect the D435i over USB and retry."
+                ) from exc
+            raise
         try:
             color_stream = profile.get_stream(rs.stream.color).as_video_stream_profile()
             intr = color_stream.get_intrinsics()
@@ -411,6 +424,7 @@ def run_automated_handeye_capture(
     accel_scale: float = 0.3,
     save_images: bool = True,
     confirm_per_pose: bool = False,
+    return_to_ready: bool = True,
     confirm_fn: Callable[[str], bool] | None = None,
 ) -> HandEyeSession:
     """Automated torque-mode hand-eye capture with full inter-pose preflight.
@@ -448,33 +462,47 @@ def run_automated_handeye_capture(
             snap.m_total,
             allow_nonzero=desk_load_mode == "explicit-nonzero",
         )
-    prev_q = snap.q.copy()
-    for i, target_q in enumerate(poses):
-        hit, contacts = rb.check_self_collision(target_q)
+    def _preflight_quintic(q_start: np.ndarray, q_end: np.ndarray, label: str) -> None:
+        hit, contacts = rb.check_self_collision(q_end)
         if hit:
-            raise RuntimeError(f"Hand-eye pose {i} collides: {contacts}")
-        t_grid = np.linspace(0.0, move_duration_s, max(101, int(np.ceil(move_duration_s * 1000)) + 1))
-        span = target_q - prev_q
+            raise RuntimeError(f"{label} collides: {contacts}")
+        t_grid = np.linspace(
+            0.0, move_duration_s, max(101, int(np.ceil(move_duration_s * 1000)) + 1)
+        )
+        span = q_end - q_start
         q_path = np.empty((len(t_grid), 7), dtype=np.float64)
         dq_path = np.empty_like(q_path)
         ddq_path = np.empty_like(q_path)
         for k, t_val in enumerate(t_grid):
             s, sd, sdd = quintic_blend(float(t_val), move_duration_s)
-            q_path[k] = prev_q + s * span
+            q_path[k] = q_start + s * span
             dq_path[k] = sd * span
             ddq_path[k] = sdd * span
         ok, issues = rb.check_trajectory_safety(
             q_path, dq_path, ddq_path, stride=1, max_vel=max_vel, max_acc=max_acc
         )
         if not ok:
-            raise RuntimeError(f"Hand-eye transition to pose {i} failed preflight: {issues[:3]}")
+            raise RuntimeError(f"{label} failed preflight: {issues[:3]}")
+
+    prev_q = snap.q.copy()
+    for i, target_q in enumerate(poses):
+        _preflight_quintic(prev_q, target_q, f"Hand-eye pose {i}")
         prev_q = target_q.copy()
+    if return_to_ready:
+        _preflight_quintic(prev_q, profile.ready_rad, "Hand-eye return to ready")
 
     def _load_line(s) -> str:
         return f"Load ({desk_load_mode}): m_ee={s.m_ee:.4f}, m_load={s.m_load:.4f}, m_total={s.m_total:.4f} kg"
 
     if not confirm_per_pose:
-        est_s = len(poses) * (move_duration_s + 0.3 + settle_s)
+        est_s = len(poses) * (move_duration_s + 0.3 + settle_s) + (
+            move_duration_s if return_to_ready else 0.0
+        )
+        ready_line = (
+            f"Return to ready: yes ({move_duration_s:.2f} s after final pose)\n"
+            if return_to_ready
+            else "Return to ready: no\n"
+        )
         summary = (
             f"Hand-eye auto tour ({len(poses)} poses, incremental save)\n"
             f"{_load_line(snap)}\n"
@@ -482,7 +510,9 @@ def run_automated_handeye_capture(
             f"Last target q (deg):  {np.round(np.rad2deg(poses[-1]), 2).tolist()}\n"
             f"Per pose: move {move_duration_s:.2f} s + settle {settle_s:.2f} s "
             f"(~{est_s:.0f} s total)\n"
-            f"Dense stride=1 preflight: CLEAR ({len(poses)}/{len(poses)} poses)"
+            f"{ready_line}"
+            f"Dense stride=1 preflight: CLEAR ({len(poses)}/{len(poses)} poses"
+            f"{' + return to ready' if return_to_ready else ''})"
         )
         if not confirm_fn(summary):
             raise RuntimeError("Hand-eye auto capture declined by operator; nothing saved.")
@@ -494,6 +524,7 @@ def run_automated_handeye_capture(
     frames: list[HandEyeFrame] = []
     frozen_dict: str | None = None if board.dictionary == "auto" else board.dictionary
     saved_session: HandEyeSession | None = None
+    moved = False
 
     for i, target_q in enumerate(poses):
         if confirm_per_pose:
@@ -518,6 +549,7 @@ def run_automated_handeye_capture(
             velocity_scale=velocity_scale,
             accel_scale=accel_scale,
         )
+        moved = True
         # Allow Panda Idle brake a brief moment to damp any residual stop velocity before capture.
         time.sleep(0.3)
         frame_id = f"frame_{i:03d}"
@@ -545,6 +577,31 @@ def run_automated_handeye_capture(
             )
         except Exception as exc:
             print(f"  [WARN] Pose {i} capture rejected ({exc}); keeping prior {len(frames)} frames.")
+
+    if return_to_ready and moved:
+        should_return = True
+        if confirm_per_pose:
+            snap_ret = client.read_snapshot()
+            ret_summary = (
+                "Hand-eye auto: return to ready\n"
+                f"{_load_line(snap_ret)}\n"
+                f"Target ready q (deg): {np.round(np.rad2deg(profile.ready_rad), 2).tolist()}\n"
+                f"Move duration: {move_duration_s:.2f} s\n"
+                "Stride=1 preflight: CLEAR"
+            )
+            should_return = bool(confirm_fn(ret_summary))
+        if should_return:
+            client.move_joints_torque(
+                profile.ready_rad,
+                duration_s=move_duration_s,
+                preflight_check=True,
+                tool_collision_box_m=tool_box,
+                bare_flange=bare_flange,
+                desk_load_mode=desk_load_mode,
+                velocity_scale=velocity_scale,
+                accel_scale=accel_scale,
+            )
+            print("  [OK] Returned to ready pose.")
 
     if saved_session is not None:
         return saved_session

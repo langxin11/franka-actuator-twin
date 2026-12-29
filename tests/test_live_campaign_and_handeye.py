@@ -650,8 +650,11 @@ def test_handeye_live_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert "m_ee=0.7700" in auto_summaries[0]
     assert "m_load=0.0000" in auto_summaries[0]
     assert "m_total=0.7700" in auto_summaries[0]
+    assert "Return to ready: yes" in auto_summaries[0]
+    # Returned smoothly to ready pose after capturing all frames.
+    np.testing.assert_allclose(fake_robot.state.q, gripper.ready_rad, atol=1e-2)
 
-    # Single-source FCI load (m_load > 0, m_ee = 0) and confirm_per_pose=True.
+    # Single-source FCI load (m_load > 0, m_ee = 0) and confirm_per_pose=True (2 poses + 1 return).
     fake_robot.state.m_ee = 0.0
     fake_robot.state.m_load = 0.77
     fake_robot.state.m_total = 0.77
@@ -671,7 +674,8 @@ def test_handeye_live_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         confirm_fn=lambda s: (per_pose_summaries.append(s), True)[1],
     )
     assert len(auto_sess_pp.frames) == 2
-    assert len(per_pose_summaries) == 2
+    assert len(per_pose_summaries) == 3
+    assert "return to ready" in per_pose_summaries[-1].lower()
     assert all("m_load=0.7700" in s for s in per_pose_summaries)
 
     # Incremental save persists frame 0 even if pose 1 capture fails.
@@ -755,6 +759,7 @@ def test_handeye_cli_safety_gates(tmp_path: Path) -> None:
     )
     assert ns_default.desk_load_mode == "runtime"
     assert ns_default.confirm_per_pose is False
+    assert ns_default.no_return_to_ready is False
     ns_custom = parser.parse_args(
         [
             "handeye",
@@ -766,10 +771,39 @@ def test_handeye_cli_safety_gates(tmp_path: Path) -> None:
             "--desk-load-mode",
             "bare-only",
             "--confirm-per-pose",
+            "--no-return-to-ready",
         ]
     )
     assert ns_custom.desk_load_mode == "bare-only"
     assert ns_custom.confirm_per_pose is True
+    assert ns_custom.no_return_to_ready is True
+
+
+def test_handeye_missing_usb_camera_exits_cleanly_before_robot_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import types
+
+    fake_rs = types.SimpleNamespace(context=lambda: types.SimpleNamespace(query_devices=lambda: []))
+    monkeypatch.setitem(sys.modules, "pyrealsense2", fake_rs)
+
+    def _forbid_robot(*args, **kwargs):
+        raise AssertionError("FrankaClient must not be constructed when USB camera is absent")
+
+    monkeypatch.setattr("franka_twin.robot.FrankaClient", _forbid_robot)
+    rc = cli_main(
+        [
+            "handeye",
+            "auto",
+            "--session",
+            str(tmp_path / "no_cam"),
+            "--poses",
+            "configs/handeye_auto_poses.yaml",
+            "--approve-collision-behavior",
+        ]
+    )
+    assert rc == 2
+    assert "No Intel RealSense USB camera detected" in caplog.text
 
     assert cli_main(["handeye", "capture", "--session", str(tmp_path / "he_cli")]) == 2
     assert (

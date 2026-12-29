@@ -352,6 +352,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Confirm before each pose in 'handeye auto' instead of once after full preflight.",
     )
+    p_he.add_argument(
+        "--no-return-to-ready",
+        action="store_true",
+        help="Skip returning to profile ready_deg after completing 'handeye auto'.",
+    )
     p_he.add_argument("--settle-s", type=float, default=0.5, help="Stationary polling window in seconds.")
     p_he.add_argument("--min-corners", type=int, default=12, help="Minimum ChArUco corners per frame.")
     p_he.add_argument("--width", type=int, default=None, help="Optional color stream width override.")
@@ -1236,6 +1241,7 @@ def _cmd_handeye(
     poses_path: str | None = None,
     desk_load_mode: Literal["runtime", "bare-only", "explicit-nonzero"] = "runtime",
     confirm_per_pose: bool = False,
+    return_to_ready: bool = True,
     settle_s: float = 0.5,
     min_corners: int = 12,
     width: int | None = None,
@@ -1290,25 +1296,41 @@ def _cmd_handeye(
         )
         return 2
 
-    if action == "auto" and not poses_path:
-        logger.error("[REJECTED] 'handeye auto' requires --poses <file.yaml|file.json>.")
-        return 2
+    poses_rad = None
+    if action == "auto":
+        if not poses_path:
+            logger.error("[REJECTED] 'handeye auto' requires --poses <file.yaml|file.json>.")
+            return 2
+        try:
+            poses_rad, _ = _load_poses_and_center(poses_path)
+        except (ValueError, OSError) as exc:
+            logger.error("Invalid --poses file: %s", exc)
+            return 2
 
     he_cfg = profile.raw.get("handeye", {})
     cam_w = int(width if width is not None else he_cfg.get("image_width", 1280))
     cam_h = int(height if height is not None else he_cfg.get("image_height", 720))
     board = board_spec_from_profile(profile)
-    client = FrankaClient(
-        host=target_host,
-        model=profile.robot_model,  # type: ignore[arg-type]
-        sim=sim,
-        allow_collision_behavior_write=approve_collision_behavior,
-    )
-    with RealSenseCameraBackend(width=cam_w, height=cam_h) as camera:
+    # Start the RealSense camera BEFORE connecting to the robot so a missing USB
+    # camera exits cleanly without touching FCI or writing collision thresholds.
+    try:
+        camera_ctx = RealSenseCameraBackend(width=cam_w, height=cam_h)
+        camera_ctx.start()
+    except (ImportError, RuntimeError, OSError) as exc:
+        logger.error("[CAMERA] %s", exc)
+        return 2
+
+    try:
+        client = FrankaClient(
+            host=target_host,
+            model=profile.robot_model,  # type: ignore[arg-type]
+            sim=sim,
+            allow_collision_behavior_write=approve_collision_behavior,
+        )
         if action == "capture":
             sess = run_interactive_handeye_capture(
                 client,
-                camera,
+                camera_ctx,
                 board,
                 session,
                 robot_model=profile.robot_model,
@@ -1317,20 +1339,29 @@ def _cmd_handeye(
                 save_images=save_images,
             )
         else:
-            poses_rad, _ = _load_poses_and_center(poses_path)  # type: ignore[arg-type]
-            sess = run_automated_handeye_capture(
-                client,
-                camera,
-                board,
-                poses_rad,  # type: ignore[arg-type]
-                session,
-                profile=profile,
-                desk_load_mode=desk_load_mode,
-                confirm_per_pose=confirm_per_pose,
-                settle_s=settle_s,
-                min_corners=min_corners,
-                save_images=save_images,
-            )
+            assert poses_rad is not None
+            try:
+                sess = run_automated_handeye_capture(
+                    client,
+                    camera_ctx,
+                    board,
+                    poses_rad,
+                    session,
+                    profile=profile,
+                    desk_load_mode=desk_load_mode,
+                    confirm_per_pose=confirm_per_pose,
+                    return_to_ready=return_to_ready,
+                    settle_s=settle_s,
+                    min_corners=min_corners,
+                    save_images=save_images,
+                )
+            except RuntimeError as exc:
+                if "declined by operator" in str(exc):
+                    logger.info("Hand-eye auto capture cancelled by operator; no motion sent.")
+                    return 0
+                raise
+    finally:
+        camera_ctx.stop()
     print_kv_panel(
         "Hand-eye capture",
         [
@@ -1552,6 +1583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             poses_path=args.poses,
             desk_load_mode=args.desk_load_mode,
             confirm_per_pose=args.confirm_per_pose,
+            return_to_ready=not args.no_return_to_ready,
             settle_s=args.settle_s,
             min_corners=args.min_corners,
             width=args.width,

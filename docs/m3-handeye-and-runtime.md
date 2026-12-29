@@ -48,7 +48,7 @@ uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwell
 
 ### 1.4 采图与留出验证
 
-采图需要 `[handeye]`、相机和 FCI 连接。`handeye capture` 不发运动命令，回车采图，`d` 删除上一帧，`s` 查看状态，`q` 保存退出。`handeye auto --poses configs/handeye_auto_poses.yaml` 以纯力矩模式走位，仅做运动学与视觉采集，默认使用 `--desk-load-mode runtime`（允许三零、仅 Desk `m_ee` 或仅 FCI `m_load` 单源负载，仍严格拦截 `m_ee > 0` 且 `m_load > 0` 的双倍负载及总质量不一致；可用 `--desk-load-mode` 覆盖）。程序完成全部姿态与段间 `stride=1` 预检后，在摘要中打印当前 `m_ee / m_load / m_total`，默认在开头统一确认一次 `RUN` 连续采集并每帧增量落盘（需要逐姿态确认时加 `--confirm-per-pose`）。离线预览包含返回 Ready，当前 `auto` 采图循环结束后不会自动回 Ready。两者均要求 `--session`，用 `--profile` 选择工具与标定板，真机连接须按 SOP 核准 `--host` 与 `--approve-collision-behavior`。
+采图需要 `[handeye]`、相机和 FCI 连接（启动时先检测 RealSense USB 相机，未接入会直接提示并退出，不连接机械臂）。`handeye capture` 不发运动命令，回车采图，`d` 删除上一帧，`s` 查看状态，`q` 保存退出。`handeye auto --poses configs/handeye_auto_poses.yaml` 以纯力矩模式走位，仅做运动学与视觉采集，默认使用 `--desk-load-mode runtime`（允许三零、仅 Desk `m_ee` 或仅 FCI `m_load` 单源负载，仍严格拦截 `m_ee > 0` 且 `m_load > 0` 的双倍负载及总质量不一致；可用 `--desk-load-mode` 覆盖）。程序完成全部姿态、段间及返回 Ready 路径的 `stride=1` 预检后，在摘要中打印当前 `m_ee / m_load / m_total`，默认在开头统一确认一次 `RUN` 连续采集、每帧增量落盘，并在全部采图结束后自动平滑回到 Ready（需要逐姿态确认加 `--confirm-per-pose`，跳过回位加 `--no-return-to-ready`）。两者均要求 `--session`，用 `--profile` 选择工具与标定板，真机连接须按 SOP 核准 `--host` 与 `--approve-collision-behavior`。
 
 默认静止窗口 `--settle-s 0.5`，每帧至少 `--min-corners 12` 个角点。`--width` 和 `--height` 覆盖配置中的彩色图尺寸，`--no-save-images` 省略 PNG。回环使用 `--sim --host 127.0.0.1`，仍需相机。
 

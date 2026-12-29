@@ -21,7 +21,7 @@ uv run franka-twin preview --tool-mjcf ./tool.xml --stages all --check-only
 | 预览模式 | CLI 选择方式 | 检查范围 |
 |---|---|---|
 | 采集（collect） | `--stages`，默认 `dwells fourier wrist`，可选 `all` | 裸臂配对停留用 `--profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml`。傅里叶幅值用 `--fourier-amplitude`（默认 0.25 rad），窗型用 `--fourier-window {sin4,flat_top}`（默认 `sin4`） |
-| 手眼（handeye） | `--poses` 指向含 `poses_deg` 或 `poses_rad` 的 JSON/YAML（N×7） | 每段过渡 3.5 s，每姿态停留 0.5 s。预览额外显示返回 Ready 的路径，`handeye auto` 结束后不会自动返回。`--board-pos X,Y,Z` 可覆盖文件中的 `board_center_in_base_m`（基座系，m），标定板只显示，不参与碰撞检查 |
+| 手眼（handeye） | `--poses` 指向含 `poses_deg` 或 `poses_rad` 的 JSON/YAML（N×7） | 每段过渡 3.5 s，每姿态停留 0.5 s，结束后自动回 Ready（与 `handeye auto` 默认行为一致，可传 `--no-return-to-ready` 关闭）。`--board-pos X,Y,Z` 可覆盖文件中的 `board_center_in_base_m`（基座系，m），标定板只显示，不参与碰撞检查 |
 
 当前 CLI 用互斥的 `--stages` 和 `--poses` 区分两种模式，不接受 `--mode collect` 或 `--mode handeye`。两者均可用 `--velocity-scale` 和 `--accel-scale` 指定限位比例（默认均为 0.35）。
 
