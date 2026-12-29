@@ -754,6 +754,9 @@ def _stream_trajectory_run(
             }
         )
 
+    # Read the tracking motion after stop. The franky default is 1 N·m per tick.
+    motion_params = getattr(session.motion, "params", None)
+    safety = getattr(motion_params, "safety", None)
     run_meta = dict(meta)
     run_meta.update(
         {
@@ -763,6 +766,7 @@ def _stream_trajectory_run(
             "stiffness": stiffness.tolist(),
             "damping": damping.tolist(),
             "compensate_coriolis": bool(compensate_coriolis),
+            "max_delta_tau": float(getattr(safety, "max_delta_tau", 1.0)),
             "friction": meta.get("friction"),
             "velocity_scale": float(velocity_scale),
             "accel_scale": float(accel_scale),

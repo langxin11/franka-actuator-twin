@@ -46,6 +46,8 @@ def _serialize_eval_entry(entry: dict[str, Any]) -> dict[str, Any]:
         },
         "l2": {
             "horizons": l2.horizons,
+            "contiguous_block_count": getattr(l2, "contiguous_block_count", 0),
+            "eligible_block_count": getattr(l2, "eligible_block_count", 0),
             "window_mae_deg": l2.window_mae_deg,
             "full_valid_duration_s": l2.full_valid_duration_s,
             "full_failure_reason": l2.full_failure_reason,
@@ -109,6 +111,11 @@ def evaluate_run_against_params(
         "num_samples": run.num_samples,
         "duration_s": float(t[-1] - t[0]),
         "continuity_ok": clock.is_contiguous_1khz,
+        "gap_count": max(0, len(clock.contiguous_blocks) - 1),
+        "longest_block_s": max(
+            (float(t[end - 1] - t[start]) for start, end in clock.contiguous_blocks),
+            default=0.0,
+        ),
         "q_min_rad": run.arrays["q"].min(axis=0).tolist(),
         "q_max_rad": run.arrays["q"].max(axis=0).tolist(),
         "dq_min_rad_s": run.arrays["dq"].min(axis=0).tolist(),
@@ -181,6 +188,18 @@ def _score_table(models: dict[str, Any], *, grouped: bool) -> list[str]:
     return lines
 
 
+def _joint_l1_table(models: dict[str, Any]) -> list[str]:
+    lines = [
+        "| Model | J1 | J2 | J3 | J4 | J5 | J6 | J7 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for name in ("Nominal", "Calibrated"):
+        rmse = models.get(name, {}).get("l1", {}).get("rmse_nm") or {}
+        values = rmse.get("per_joint") or [None] * 7
+        lines.append(f"| {name} | " + " | ".join(map(_number, values)) + " |")
+    return lines
+
+
 def _footer(warnings: list[str], figures: list[str]) -> list[str]:
     lines = ["", "## Warnings", ""]
     lines.extend([f"- {msg}" for msg in warnings] or ["No warnings."])
@@ -211,14 +230,31 @@ def render_eval_report_md(eval_report: dict[str, Any]) -> str:
         "",
         *_score_table(r["models"], grouped=True),
         "",
+        "### Per-joint L1 RMSE (N·m)",
+        "",
+        *_joint_l1_table(r["models"]),
+        "",
         "## Excitation coverage",
         "",
         f"{c['num_samples']} samples over {_number(c['duration_s'])} s · "
-        f"1 kHz continuity {'OK' if c['continuity_ok'] else 'failed'}",
+        f"1 kHz continuity {'OK' if c['continuity_ok'] else 'failed'} · "
+        f"gaps {c.get('gap_count', '—')} · longest block {_number(c.get('longest_block_s'))} s",
         "",
-        "| Joint | q min (rad) | q max (rad) | dq min (rad/s) | dq max (rad/s) |",
-        "| --- | ---: | ---: | ---: | ---: |",
     ]
+    for name, scores in r["models"].items():
+        l2 = scores.get("l2", {})
+        if "eligible_block_count" in l2:
+            lines.append(
+                f"- {name} L2 · {l2['eligible_block_count']} of {l2['contiguous_block_count']} "
+                "blocks eligible for 1 s windows"
+            )
+    lines.extend(
+        [
+            "",
+            "| Joint | q min (rad) | q max (rad) | dq min (rad/s) | dq max (rad/s) |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
     for j in range(7):
         cells = [
             _number(c[k][j]) for k in ("q_min_rad", "q_max_rad", "dq_min_rad_s", "dq_max_rad_s")

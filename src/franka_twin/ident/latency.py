@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 from warnings import warn
 
 import numpy as np
 from scipy import signal
 from scipy.optimize import least_squares
+
+from franka_twin.core.run import RunData, check_run_continuity
 
 
 def _array(name: str, values, shape: tuple[int, ...]) -> np.ndarray:
@@ -20,11 +22,11 @@ def _array(name: str, values, shape: tuple[int, ...]) -> np.ndarray:
     return array
 
 
-def _signals(tau_cmd, dq) -> tuple[np.ndarray, np.ndarray]:
+def _signals(tau_cmd, response, response_name="dq") -> tuple[np.ndarray, np.ndarray]:
     u = np.asarray(tau_cmd, dtype=float)
     if u.ndim != 2 or u.shape[1] != 7 or len(u) < 2:
         raise ValueError("Expected shape (N, 7) with at least two samples")
-    return _array("tau_cmd", u, u.shape), _array("dq", dq, u.shape)
+    return _array("tau_cmd", u, u.shape), _array(response_name, response, u.shape)
 
 
 def _integer(name: str, value: int, minimum: int = 0) -> None:
@@ -117,6 +119,42 @@ def _filter_commands(commands, alpha):
     if alpha == 1:
         return commands
     return signal.lfilter([alpha], [1.0, alpha - 1], commands, axis=0)
+
+
+def check_desired_torque_lpf(
+    tau_cmd: np.ndarray,
+    tau_J_d: np.ndarray,
+    *,
+    cutoff_hz: float = 100.0,
+    dt: float = 0.001,
+    t_robot_ms: np.ndarray | None = None,
+    tol_nm: float = 1e-6,
+) -> dict[str, Any]:
+    """Check the one-tick desired torque recurrence on synchronized (N, 7) samples.
+
+    A transition matches when all seven residuals are within tolerance. If the
+    robot clock leaves no contiguous pairs, both fraction and maximum are zero.
+    """
+    u, desired = _signals(tau_cmd, tau_J_d, "tau_J_d")
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be finite and positive")
+    if not np.isfinite(tol_nm) or tol_nm < 0:
+        raise ValueError("tol_nm must be finite and nonnegative")
+    alpha = float(_command_alpha(cutoff_hz, dt))
+    residual = np.diff(desired, axis=0) - alpha * (u[:-1] - desired[:-1])
+    if t_robot_ms is not None:
+        ms = _array("t_robot_ms", t_robot_ms, (len(u),))
+        residual = residual[np.diff(ms) == 1]
+    errors = np.max(np.abs(residual), axis=1)
+    count = len(errors)
+    inconsistent = int(np.count_nonzero(errors > tol_nm))
+    return {
+        "expected_alpha": alpha,
+        "match_fraction": (count - inconsistent) / count if count else 0.0,
+        "max_residual_nm": float(errors.max(initial=0.0)),
+        "contiguous_transitions": count,
+        "inconsistent_transitions": inconsistent,
+    }
 
 
 @dataclass(frozen=True)
@@ -320,6 +358,89 @@ def estimate_step_latency(
     """Return (delay in ticks, joint index) for a prevalidated synchronous window."""
     result = estimate_step_latency_detailed(tau_cmd, dq, noisy=noisy)
     return result.delay_steps, result.joint_index
+
+
+def _desired_torque_diagnostics(
+    run: RunData, step: StepLatencyResult, cutoff_hz: float
+) -> tuple[int | None, int]:
+    """Return onset ticks and LPF mismatch count in the block containing the edge."""
+    a = run.arrays
+    if "tau_J_d" not in a:
+        return None, 0
+    edge, j = step.edge_index, step.joint_index
+    blocks = check_run_continuity(a).contiguous_blocks
+    start, end = next((lo, hi) for lo, hi in blocks if lo <= edge < hi)
+    desired = a["tau_J_d"]
+    check = check_desired_torque_lpf(
+        a["tau_cmd"][start:end], desired[start:end], cutoff_hz=cutoff_hz
+    )
+    baseline = np.median(desired[max(start, edge - 100) : edge, j])
+    delta = step.step_sign * (desired[edge + 1 : end, j] - baseline)
+    hits = np.flatnonzero(delta >= 0.05)
+    onset = 1 + int(hits[0]) if hits.size else None
+    return onset, check["inconsistent_transitions"]
+
+
+def aggregate_step_latencies(
+    step_runs: Mapping[str, RunData],
+    *,
+    allow_packet_drops: bool = True,
+    cutoff_hz: float = 100.0,
+) -> dict[str, Any]:
+    """Estimate transport delay from directional steps across joints.
+
+    Low-friction axes and steps aligned with preload respond close to the true
+    transport delay. Heavy axes and steps opposing static friction can show
+    additional breakaway lag. Prefer the shortest delay seen at least twice
+    to suppress isolated early triggers, falling back to the minimum when all
+    delays are distinct. Desired torque onset counts ticks from the command
+    edge, so a response in the next state is one tick.
+    """
+    per_run: dict[str, dict[str, Any]] = {}
+    delays: list[int] = []
+    for name, run in sorted(step_runs.items()):
+        a = run.arrays
+        try:
+            step = estimate_step_latency_detailed(
+                a["tau_cmd"],
+                a["dq"],
+                t_abs=a["t_abs"],
+                dt=a["dt"],
+                t_robot_ms=a.get("t_robot_ms"),
+                expected_joint=run.meta.get("joint_index"),
+                allow_packet_drops=allow_packet_drops,
+            )
+            onset, mismatches = _desired_torque_diagnostics(run, step, cutoff_hz)
+        except ValueError as exc:
+            per_run[name] = {"valid": False, "error": str(exc)}
+            continue
+        delays.append(step.delay_steps)
+        warnings = list(step.warnings)
+        if mismatches:
+            warnings.append(f"{cutoff_hz:g} Hz LPF mismatch on {mismatches} torque transitions")
+        per_run[name] = {
+            "valid": True,
+            "delay_steps": step.delay_steps,
+            "joint_index": step.joint_index,
+            "edge_index": step.edge_index,
+            "onset_index": step.onset_index,
+            "tau_jd_onset_ticks": onset,
+            "warnings": warnings,
+        }
+
+    delays.sort()
+    minimum = delays[0] if delays else None
+    supported = (delay for delay, count in Counter(delays).items() if count >= 2)
+    return {
+        "recommended_delay_steps": min(supported, default=minimum),
+        "min_delay_steps": minimum,
+        "median_delay_steps": float(np.median(delays)) if delays else None,
+        "p25_delay_steps": int(np.percentile(delays, 25, method="lower")) if delays else None,
+        "valid_count": len(delays),
+        "total_count": len(step_runs),
+        "valid_delays": delays,
+        "per_run": per_run,
+    }
 
 
 @dataclass(frozen=True)

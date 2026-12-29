@@ -1,11 +1,13 @@
 """Offline regression tests for causal command latency identification."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy.signal import chirp
 
+from franka_twin.core.run import RunData
 from franka_twin.ident import (
     ChirpLatencyResult,
     MomentumLatencyResult,
@@ -17,6 +19,7 @@ from franka_twin.ident import (
     estimate_step_latency_detailed,
     summarize_step_latency,
 )
+from franka_twin.ident.latency import aggregate_step_latencies, check_desired_torque_lpf
 
 H = 0.001
 LAGS = [0, 1, 2, 3, 5, 8]
@@ -32,6 +35,112 @@ def _step(j=3, sign=1, lag=2, edge=100):
     u[edge:, j] = 1.5 * sign
     v[edge + lag + 1 :, j] = 0.01 * sign
     return u, v
+
+
+def _desired_torque(u):
+    alpha = 2 * np.pi * 100 * H / (1 + 2 * np.pi * 100 * H)
+    desired = np.empty_like(u)
+    desired[0] = u[0]
+    for k in range(len(u) - 1):
+        desired[k + 1] = desired[k] + alpha * (u[k] - desired[k])
+    return desired
+
+
+def test_desired_torque_lpf_checks_whole_transitions_and_skips_drops():
+    u = np.random.default_rng(5).normal(size=(50, 7))
+    desired = _desired_torque(u)
+    ticks = np.delete(np.arange(len(u)), 15)
+    cmd, observed = u[ticks], desired[ticks]
+    assert check_desired_torque_lpf(cmd, observed)["inconsistent_transitions"] == 1
+    result = check_desired_torque_lpf(cmd, observed, t_robot_ms=ticks)
+    assert result["expected_alpha"] == pytest.approx(0.385869545)
+    assert result["contiguous_transitions"] == 47  # 49 retained samples, one gap
+    assert result["inconsistent_transitions"] == 0
+    assert result["match_fraction"] == 1.0
+    assert result["max_residual_nm"] < 1e-12
+
+    observed[-1, [2, 6]] += [0.1, -0.3]
+    result = check_desired_torque_lpf(cmd, observed, t_robot_ms=ticks)
+    assert result["inconsistent_transitions"] == 1
+    assert result["match_fraction"] == pytest.approx(46 / 47)
+    assert result["max_residual_nm"] == pytest.approx(0.3)
+    json.dumps(result, allow_nan=False)
+
+    no_pairs = check_desired_torque_lpf(cmd, observed, t_robot_ms=2 * ticks)
+    assert no_pairs["contiguous_transitions"] == no_pairs["inconsistent_transitions"] == 0
+    assert no_pairs["match_fraction"] == no_pairs["max_residual_nm"] == 0.0
+
+
+def _step_run(lag, j=0, sign=1):
+    u, v = _step(j, sign, lag)
+    u += 0.5
+    return RunData(
+        meta={"joint_index": j},
+        arrays=dict(tau_cmd=u, dq=v, tau_J_d=_desired_torque(u), **_clocks(len(u))),
+    )
+
+
+def test_aggregate_directional_steps_with_breakaway_lag_and_rejection():
+    delays = [3, 3, 3, 3, 4, 6, 6, 7, 7, 7, 8, 8, 9, 11]
+    runs = {f"step{i}": _step_run(lag, i // 2, (-1) ** i) for i, lag in enumerate(delays)}
+    runs["rejected"] = _step_run(2)
+    runs["rejected"].arrays["dq"] *= -1
+    result = aggregate_step_latencies(runs)
+    assert result["valid_count"] == 14 and result["total_count"] == 15
+    assert result["valid_delays"] == delays
+    assert result["recommended_delay_steps"] == result["min_delay_steps"] == 3
+    assert result["median_delay_steps"] == 6.5
+    assert result["p25_delay_steps"] == 3
+    assert list(result["per_run"]) == sorted(runs)
+    assert result["per_run"]["step13"] == {
+        "valid": True,
+        "delay_steps": 11,
+        "joint_index": 6,
+        "edge_index": 100,
+        "onset_index": 112,
+        "tau_jd_onset_ticks": 1,
+        "warnings": [],
+    }
+    assert result["per_run"]["rejected"] == {
+        "valid": False,
+        "error": "Velocity response sign contradicts torque step",
+    }
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "delays, expected", [([5], 5), ([6, 3, 4], 3), ([0, 3, 3, 6, 6, 6], 3), ([], None)]
+)
+def test_aggregate_step_support_and_fallbacks(delays, expected):
+    runs = {str(i): _step_run(lag) for i, lag in enumerate(delays)}
+    for run in runs.values():
+        del run.arrays["tau_J_d"]
+    runs["failed"] = _step_run(25)
+    result = aggregate_step_latencies(runs)
+    assert result["recommended_delay_steps"] == expected
+    assert result["valid_delays"] == sorted(delays)
+    if delays:
+        assert result["per_run"]["0"]["tau_jd_onset_ticks"] is None
+    else:
+        assert result["valid_count"] == 0
+        assert result["min_delay_steps"] is result["median_delay_steps"] is None
+        assert result["p25_delay_steps"] is None
+
+
+def test_aggregate_desired_onset_is_directional_and_cannot_cross_a_gap():
+    run = _step_run(3, sign=-1)
+    a = run.arrays
+    a["tau_J_d"][101:110, 0] = 0.7
+    a["dt"][110] += H
+    a["t_abs"][110:] += H
+    a["t_robot_ms"][110:] += 1
+    row = aggregate_step_latencies({"step": run})["per_run"]["step"]
+    assert row["valid"] and row["tau_jd_onset_ticks"] is None
+    assert any("packet drop" in warning for warning in row["warnings"])
+    assert any("100 Hz LPF" in warning for warning in row["warnings"])
+    assert aggregate_step_latencies({"step": run}, allow_packet_drops=False)["valid_count"] == 0
+    a["tau_J_d"][102:104, 0] = [0.46, 0.44]
+    assert aggregate_step_latencies({"step": run})["per_run"]["step"]["tau_jd_onset_ticks"] == 3
 
 
 @pytest.mark.parametrize("j", range(7))

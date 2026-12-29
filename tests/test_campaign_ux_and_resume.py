@@ -1,6 +1,7 @@
 """Offline campaign prompts, checkpoints and CLI tests."""
 
 import json
+import math
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import pytest
 
 from franka_twin import cli
 from franka_twin.core.profile import load_profile
-from franka_twin.core.run import is_run_dir
+from franka_twin.core.run import is_run_dir, load_run
 from franka_twin.robot.campaign import (
     CampaignConfig,
     _write_manifest_atomic,
@@ -60,6 +61,26 @@ def client(monkeypatch):
     monkeypatch.setattr("franka_twin.robot.campaign.time", clock)
     monkeypatch.setattr("franka_twin.robot.client.time", clock)
     return FrankaClient(host="127.0.0.1", sim=True, robot=robot)
+
+
+@pytest.mark.parametrize("limit", [None, 0.75])
+def test_campaign_records_tracking_torque_limit(client, tmp_path, monkeypatch, limit):
+    if limit is not None:
+        motion = sys.modules["franky"].JointImpedanceTrackingMotion
+        params = SimpleNamespace(safety=SimpleNamespace(max_delta_tau=limit))
+        monkeypatch.setattr(motion, "params", params, raising=False)
+    cfg = CampaignConfig(
+        load_profile(BARE_PROFILE),
+        tmp_path,
+        stages=("step",),
+        step_joints=(0,),
+        step_polarities=(1,),
+        step_period_s=0.05,
+    )
+    result = run_acquisition_campaign(client, cfg, confirm_fn=lambda _: True)
+    recorded = load_run(result.saved_runs["step_j1_pos"]).meta["max_delta_tau"]
+    assert math.isfinite(recorded) and recorded > 0
+    assert recorded == (1.0 if limit is None else limit)
 
 
 @pytest.mark.integration
