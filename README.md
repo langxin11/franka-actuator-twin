@@ -21,111 +21,115 @@
 
 ## 快速开始（`uv`）
 
-### 安装环境
+### 先跑一次离线阶跃
 
-[pyproject.toml](pyproject.toml) 默认从适用于 Franka Panda FCI Server 5（`libfranka 0.9.2`）的 wheel 索引安装 `franky-control`。如果使用 FR3（Server 6–10），请先将 `[[tool.uv.index]]` 中的 URL 改为与服务器版本匹配的地址，再运行 `uv sync`。
-
-```bash
-# 安装核心依赖和开发工具（默认包含适用于 Panda Server 5 的 franky-control）
-uv sync --group dev
-
-# 如需 M5 神经网络摩擦模型（PyTorch）和手眼标定现场采集（OpenCV + RealSense），可同时安装可选依赖
-uv sync --group dev --extra neural --extra handeye
-```
-
-### 从一个阶跃开始
-
-在仓库根目录激活环境。后续脚本都可以在编辑器中直接运行，解释器选 `.venv/bin/python`。
+在仓库根目录执行下面的命令。`uv` 会准备项目所需的 Python 3.12 环境，无需手动激活 `.venv`。首次安装依赖需要联网。默认配置适用于 Panda Server 5。使用 FR3 前，先按[机型与 wheel 配置指南](docs/real-robot-sop.md#22-选择匹配的-wheel)选择对应版本。
 
 ```bash
-source .venv/bin/activate
-python examples/step_latency.py
+uv run examples/step_latency.py
 ```
 
-打开 [step_latency.py](examples/step_latency.py)，把 `delay_steps=2` 改成其他值，就可以观察命令边沿、速度起跳和估计延迟。传入一个已有的阶跃 Run 目录可直接分析记录。默认拒绝时钟不连续的数据。仅在三路时钟对丢包记录一致时，可加 `--allow-packet-drops` 单独分析阶跃所在的连续区间。请同时查看输出的丢包警告。
+默认示例在第 500 拍发出 J4 阶跃，第 503 拍检测到响应，输出 `Delay 2 ticks (2.000 ms)`。打开 [step_latency.py](examples/step_latency.py) 修改 `delay_steps`，再用 `uv run --no-sync examples/step_latency.py` 观察结果。需要逐行调试时，在编辑器里选择 `.venv/bin/python`。
 
-| 想做什么 | 直接运行 | 输入与输出 |
+### 选择示例或实验
+
+用 [tests/](tests/) 验证算法和安全约束，用 [examples/](examples/) 逐步调试设备或模拟器，用 [experiments/](experiments/) 复现实验结果。`uv` 负责准备环境和启动脚本，参数与处理步骤都可以在 Python 文件里查看和修改。
+
+下表中的命令都无需连接机械臂。
+
+| 任务 | 在仓库根目录运行 | 脚本与结果 |
 |---|---|---|
-| [裸臂轨迹预检](examples/check_panda.py) | `python examples/check_panda.py` | 默认离线逐点检查，不连接机器人 |
-| [本机采集 J4 正负阶跃](examples/panda_step.py) | `python examples/panda_step.py` | 需要 `fci`，自动启停本机模拟器，输出到 `outputs/sim_j4_*/steps/` |
-| [七轴延迟交叉验证](experiments/latency.py) | `python experiments/latency.py` | 生成阶跃、动量和扫频结果 |
-| [负载、摩擦与 L1–L3 评测](experiments/calibrate.py) | `python experiments/calibrate.py` | 默认生成合成会话，附加会话目录可复用数据 |
-| [手眼与关节零偏](experiments/handeye.py) | `python experiments/handeye.py` | 默认比较四种估计方法，附加手眼会话目录可直接求解并打印外参 |
+| 裸臂轨迹预检 | `uv run examples/check_panda.py` | [check_panda.py](examples/check_panda.py) 逐点检查 Panda 轨迹 |
+| 本机采集 J4 正负阶跃 | `uv run --extra fci examples/panda_step.py` | [panda_step.py](examples/panda_step.py) 自动启停回环模拟器，打印两个 Run 目录 |
+| 七轴延迟交叉验证 | `uv run experiments/latency.py` | [latency.py](experiments/latency.py) 比较阶跃、动量和扫频结果 |
+| 负载、摩擦与 L1–L3 评测 | `uv run experiments/calibrate.py` | [calibrate.py](experiments/calibrate.py) 生成合成会话并比较 M0–M4 |
+| 手眼与关节零偏 | `uv run experiments/handeye.py` | [handeye.py](experiments/handeye.py) 比较四种零偏估计方法 |
 
-完整合成实验会在 `outputs/` 下按时间新建目录。只调摩擦模型时，把上次生成的 `session/` 目录传给 `calibrate.py`，就能省去数据生成步骤。标定结果可在同一输出目录的 `report.md` 中查看，`calibrated_params.json` 可供离线回放使用。
+完整合成实验会在 `outputs/` 下新建带时间戳的目录。只想查看本机依赖、wheel 版本和实时内核标志时，运行 `uv run franka-twin doctor`，不带 `--host`。
 
-### 日常测试与完整回归
+### 复用环境与数据
+
+- **首次运行或依赖有变化**时用 `uv run`。只在需要时加 `--extra`，例如回环仿真用 `fci`，现场采图用 `handeye`，M5 训练用 `neural`，夹爪预览用 `gripper`。
+- **反复调参**时用 `uv run --no-sync` 跳过环境同步。它不会补装缺少的依赖。按锁文件复现实验时，先执行 `uv sync --locked`，并在同一次同步中指定所有需要保留的可选依赖。
+- **已有采集数据**时，把目录作为参数传给脚本。下面三条命令相互独立，请替换成实际路径。
 
 ```bash
-python -m pytest                         # 日常算法、数据契约、控制和安全检查
-python -m pytest tests/test_m1_latency.py # 只检查延迟算法
-python -m pytest -m integration          # 采集与续跑、预览、回放、消融实验和本机 FCI
-python -m pytest -m slow                 # 每个完整数值实验只跑一次
-python -m pytest -m ""                   # 取消默认筛选，包含上述全部测试
+# 单次阶跃，传入包含 meta.json 的 Run 目录
+uv run --no-sync examples/step_latency.py outputs/panda_sim_j4/steps/step_j4_pos
+
+# 完整动力学会话，也可传入上次合成实验生成的 session/ 目录
+uv run --no-sync experiments/calibrate.py outputs/real_session
+
+# 手眼会话，直接打印外参、重投影误差和关节零偏
+uv run --no-sync experiments/handeye.py outputs/real_handeye
 ```
 
-直接指定测试文件也会应用默认筛选。只改标定流程时可用 `python -m pytest -m slow -k test_calibration`。这些测试不需要实机。运行回环测试前请先停止独立的 Panda 服务。
+阶跃脚本默认拒绝时钟不连续的数据。仅在三路时钟对丢包记录一致时，可加 `--allow-packet-drops` 分析阶跃所在的连续区间。请同时查看丢包警告。
 
-用 `-ra` 查看跳过原因。需要覆盖所有可选测试时，可一次安装 `uv sync --locked --group dev --extra fci --extra handeye --extra gripper --extra neural`。其中 `gripper` 用于夹爪模型预览，`neural` 用于 M5 训练与回读。
+标定脚本会输出 `report.md` 和 `calibrated_params.json`。需要指定输出目录、导出手眼结果或联合求解零偏时，参见 [M2 标定指南](docs/m2-calibration-and-eval.md) 和 [M3 手眼指南](docs/m3-handeye-and-runtime.md) 中的 CLI 示例。
 
-### 离线标定
-
-将路径替换为实际的采集目录。下面的脚本读取已有数据，无需再次连接设备。
+### 日常开发与完整回归
 
 ```bash
-python examples/step_latency.py outputs/panda_sim_j4/steps/step_j4_pos
-python experiments/calibrate.py outputs/real_session
-python experiments/handeye.py outputs/real_handeye
+uv run ruff check
+uv run pytest
+uv run --no-sync pytest tests/test_m1_latency.py
 ```
 
-需要指定导出目录或组合多组数据时，仍可使用 CLI。
+默认测试覆盖算法、数据契约和控制安全检查。指定文件时仍会应用默认筛选。按改动范围选择下面的一条命令，运行回环测试前先停止独立的 Panda 服务。
 
 ```bash
-franka-twin handeye solve --session <handeye_dir> --output <out_dir>
-franka-twin joint-offset --dwell-run <bare> --loaded-dwell-run <loaded> --handeye-session <handeye_dir> --output <out_dir>
+uv run --no-sync pytest -m integration -ra  # 采集、续跑、预览、回放、消融和 FCI
+uv run --no-sync pytest -m slow             # 三项完整数值回归
+uv run --no-sync pytest -m slow -k test_calibration  # 只验证完整标定
+```
+
+完整验收时，一次安装所有可选依赖并取消默认筛选。`-ra` 会列出跳过的测试及原因。
+
+```bash
+uv sync --locked --all-extras
+uv run --no-sync pytest -m "" -ra
 ```
 
 ### Panda FCI 同步步进仿真
 
-在 Linux x86-64 上准备好 C 编译器，使用 `uv sync --group dev --extra fci` 安装回环依赖。如需其他可选依赖，请在同一次同步中一并指定。单次采集可直接运行 [panda_step.py](examples/panda_step.py)。如需独立调试服务端和客户端，在第一个终端启动本机 Server 5。默认使用 MuJoCo Menagerie 的 Panda 裸臂。每收到一条匹配当前状态的力矩指令，`ActuatorPlant` 推进 1 ms。等待指令时仿真暂停。
+在 Linux x86-64 上准备好 C 编译器，确认 `127.0.0.1:1337` 空闲。单次采集使用上表中的 [panda_step.py](examples/panda_step.py) 即可。需要分别调试客户端和服务端时，在第一个终端启动本机 Server 5。
 
 ```bash
-franka-twin panda-server
+uv run --extra fci franka-twin panda-server
 ```
 
-在第二个终端激活同一环境后检查连接。下列阶跃示例使用默认裸臂服务，数据写入新的会话目录。
+等服务就绪，在第二个终端进入同一仓库目录，复用第一个终端准备好的环境。以下命令只连接本机回环地址。
 
 ```bash
-franka-twin doctor --sim --host 127.0.0.1
-franka-twin collect --sim --host 127.0.0.1 --profile configs/bare.yaml \
+uv run --no-sync franka-twin doctor --sim --host 127.0.0.1
+uv run --no-sync franka-twin collect --sim --host 127.0.0.1 --profile configs/bare.yaml \
   --stages step --step-joints 3 --session outputs/panda_sim_j4 --execute --yes
 ```
 
-使用自己的七轴 MJCF 和辨识结果时，按 Ctrl+C 停止默认服务，替换下面的文件路径后重新启动。两个文件可以分别指定。
-
-```bash
-franka-twin panda-server --mjcf ./panda.xml \
-  --params "outputs/calibration_<timestamp>/calibrated_params.json"
-```
-
-默认将辨识负载同时用于物理模型与控制器重力补偿。如果 MJCF 已包含同一工具的质量，请先移除重复的惯量。模型要求、`--unregistered` 和时钟限制见 [Panda FCI 仿真指南](docs/panda-server.md)。
+每次采集使用新的会话目录。自定义 MJCF、标定参数、负载登记和步进时钟见 [Panda FCI 仿真指南](docs/panda-server.md)。
 
 ### 真机采集
 
-> **当前仅进行离线检查与回环预演。** 以下命令仅供相应功能通过验收后，由获授权的操作员使用。连接前须按[真机安全与操作手册](docs/real-robot-sop.md)完成安全检查，核对 `m_ee`、`m_load` 和 `m_total`。即使是 `doctor --host`，连接时也会写入碰撞行为参数。
+> **当前仅进行离线检查与回环预演。** 以下命令仅供相应功能通过验收后，由获授权的操作员使用。连接前须按[真机安全与操作手册](docs/real-robot-sop.md)完成安全检查，核对 `m_ee`、`m_load` 和 `m_total`。即使只读取状态，连接时也会写入碰撞行为参数。
+
+现场使用前先在离线阶段准备环境。需要 D435i 采图时，执行 `uv sync --locked --extra handeye`，同时指定其他所需的可选依赖。以下命令均使用 `--no-sync` 复用已核验的环境。
 
 真机执行要求使用 `PREEMPT_RT` 内核和 `RealtimeConfig.Enforce` 实时调度策略，显式传入 `--approve-collision-behavior`，并在交互式终端（TTY）中逐阶段确认。真机模式拒绝使用 `--yes` 跳过确认。`collect` 在每个大阶段完成预检后要求输入大写 `RUN`，一次确认覆盖提示中列出的所有子任务。使用 `--resume` 时请核对原会话和剩余子任务。
 
 ```bash
-# 将 <robot_ip> 替换为已核准的机器人地址
-# 仅适用于裸法兰 Panda。读取一次状态，检查三项质量，连接时会写入碰撞阈值，不发送运动命令。
-python examples/check_panda.py --host <robot_ip> --approve-collision-behavior
+# 仅适用于裸法兰 Panda。将 <robot_ip> 替换为已核准的地址。只取一次状态，不发送运动命令。
+uv run --no-sync examples/check_panda.py --host "<robot_ip>" --approve-collision-behavior
+```
 
-# 以纯力矩模式分阶段采集辨识数据
-franka-twin collect --profile configs/dm4310_d435i.yaml --stages all --session outputs/real_session --execute --approve-collision-behavior
+以下两条使用带工具的配置，按现场工装和任务分别选择。确认配置中的机器人地址，并为每次采集指定新目录。
 
-# 采集眼在手上标定数据
-franka-twin handeye capture --profile configs/dm4310_d435i.yaml --session outputs/real_handeye --approve-collision-behavior
+```bash
+uv run --no-sync franka-twin collect --profile configs/dm4310_d435i.yaml \
+  --stages all --session outputs/real_session --execute --approve-collision-behavior
+
+uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml \
+  --session outputs/real_handeye --approve-collision-behavior
 ```
 
 ## 项目文档
