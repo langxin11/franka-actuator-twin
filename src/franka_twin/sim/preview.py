@@ -60,11 +60,40 @@ def find_free_port(
     raise OSError(errno.EADDRINUSE, f"Viewer port {span} in use on {host}")
 
 
+_VIRTUAL_IFACE_PREFIXES = (
+    "lo",
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "tun",
+    "tap",
+    "wg",
+    "tailscale",
+    "utun",
+    "zt",
+    "cni",
+    "flannel",
+    "kube",
+    "podman",
+    "vmnet",
+    "vboxnet",
+    "dummy",
+)
+
+
+def _is_virtual_interface(interface: str) -> bool:
+    name = interface.partition("@")[0].lower()
+    return name.startswith(_VIRTUAL_IFACE_PREFIXES)
+
+
 def discover_host_ipv4s() -> list[tuple[str, str]]:
-    """Return (interface, address) pairs, falling back to the default route."""
+    """Return physical LAN (interface, address) pairs, falling back to default route."""
     found = {}
 
     def add(interface: str, address: str) -> None:
+        if _is_virtual_interface(interface):
+            return
         try:
             ip = IPv4Address(address.partition("/")[0])
         except ValueError:
@@ -82,6 +111,8 @@ def discover_host_ipv4s() -> list[tuple[str, str]]:
         )
         for line in result.stdout.splitlines():
             fields = line.split()
+            if len(fields) < 3 or fields[1].upper() == "DOWN":
+                continue
             for address in fields[2:]:
                 add(fields[0], address)
     except (OSError, subprocess.SubprocessError):
@@ -100,19 +131,21 @@ def discover_host_ipv4s() -> list[tuple[str, str]]:
 def print_viewer_banner(
     port: int, *, title: str, host: str = "0.0.0.0", console: Console | None = None
 ) -> None:
+    """Print one concise physical LAN hint without duplicating Studio's Local/Remote banner."""
+    _ = title
+    if host not in ("0.0.0.0", "::"):
+        return
+    addrs = discover_host_ipv4s()
+    if not addrs:
+        return
     out = console or Console()
-    out.print(Text(title, style="bold cyan"))
-    grid = Table.grid(padding=(0, 2))
-    grid.add_column(justify="right", style="bold")
-    grid.add_column(style="cyan")
-    grid.add_column(style="dim")
-    wildcard = host in ("0.0.0.0", "::")
-    local = "localhost" if wildcard else host
-    grid.add_row("Local:", f"http://{local}:{port}/")
-    if wildcard:
-        for interface, address in discover_host_ipv4s():
-            grid.add_row("Network:", f"http://{address}:{port}/", Text(interface))
-    out.print(grid)
+    links = Text("LAN: ", style="bold")
+    for idx, (interface, address) in enumerate(addrs):
+        if idx:
+            links.append(" · ", style="dim")
+        links.append(f"http://{address}:{port}/", style="cyan")
+        links.append(f" ({interface})", style="dim")
+    out.print(links)
 
 
 @dataclass(frozen=True)
@@ -423,12 +456,63 @@ def add_visual_board_to_spec(
     return scene
 
 
+def _add_preview_stage(spec: mj.MjSpec) -> None:
+    """Add visual-only skybox, z=0 grid table plane, and soft fill light for spatial clarity."""
+    spec.add_texture(
+        name="preview_skybox",
+        type=mj.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=mj.mjtBuiltin.mjBUILTIN_GRADIENT,
+        rgb1=[0.38, 0.52, 0.70],
+        rgb2=[0.12, 0.16, 0.22],
+        width=512,
+        height=512,
+    )
+    spec.add_texture(
+        name="preview_ground_tex",
+        type=mj.mjtTexture.mjTEXTURE_2D,
+        builtin=mj.mjtBuiltin.mjBUILTIN_CHECKER,
+        rgb1=[0.84, 0.86, 0.89],
+        rgb2=[0.76, 0.79, 0.83],
+        mark=mj.mjtMark.mjMARK_EDGE,
+        markrgb=[0.58, 0.62, 0.68],
+        width=256,
+        height=256,
+    )
+    ground_mat = spec.add_material(
+        name="preview_ground_mat",
+        texrepeat=[2.0, 2.0],
+        texuniform=True,
+        reflectance=0.04,
+    )
+    ground_mat.textures[int(mj.mjtTextureRole.mjTEXROLE_RGB)] = "preview_ground_tex"
+    spec.worldbody.add_geom(
+        name="preview_table",
+        type=mj.mjtGeom.mjGEOM_PLANE,
+        pos=[0.0, 0.0, 0.0],
+        size=[0.0, 0.0, 0.05],
+        material=ground_mat.name,
+        contype=0,
+        conaffinity=0,
+    )
+    spec.worldbody.add_light(
+        name="preview_fill_light",
+        pos=[1.2, -1.2, 2.4],
+        dir=[-0.45, 0.45, -1.0],
+        type=mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+        castshadow=False,
+        diffuse=[0.52, 0.54, 0.58],
+        specular=[0.14, 0.14, 0.14],
+        ambient=[0.20, 0.20, 0.22],
+    )
+
+
 def build_preview_spec(profile: RobotProfile, *, board_spec: dict | None = None) -> mj.MjSpec:
     """Share the audit geometry, highlighting the tool envelope in translucent blue."""
     box = profile.raw.get("fallback_collision_box_m")
     spec = _rigid_body_spec(profile.robot_model, None, box)
     if box is not None:
         spec.geom("tool_box").rgba = [0.13, 0.58, 0.93, 0.48]
+    _add_preview_stage(spec)
     return spec if board_spec is None else add_visual_board_to_spec(spec, **board_spec)
 
 

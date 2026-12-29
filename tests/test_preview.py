@@ -62,22 +62,38 @@ def test_discover_and_banner(monkeypatch):
         assert cmd == ["ip", "-br", "-4", "addr", "show"]
         return SimpleNamespace(
             stdout=(
-                "lo UNKNOWN 127.0.0.1/8\neth0 UP 192.0.2.90/24 192.0.2.91/24\n"
+                "lo UNKNOWN 127.0.0.1/8\n"
+                "docker0 UP 172.17.0.1/16\n"
+                "br-1234abcd UP 172.18.0.1/16\n"
+                "veth9a8b@if5 UP 10.0.0.5/24\n"
+                "tun0 UNKNOWN 10.8.0.2/24\n"
+                "tailscale0 UNKNOWN 100.64.0.1/32\n"
+                "enp4s0 DOWN 192.0.2.50/24\n"
+                "eth0 UP 192.0.2.90/24 192.0.2.91/24\n"
                 "wlan0 UP 192.0.2.90/24 invalid\n"
             )
         )
 
     monkeypatch.setattr(preview.subprocess, "run", interfaces)
     assert discover_host_ipv4s() == [("eth0", "192.0.2.90"), ("eth0", "192.0.2.91")]
-    console = Console(record=True, file=io.StringIO(), width=96)
+    console = Console(record=True, file=io.StringIO(), width=120)
     print_viewer_banner(8770, title="Test viewer", console=console)
-    banner = console.export_text()
-    assert "Test viewer" in banner
-    assert "Local:" in banner and "http://localhost:8770/" in banner
-    assert "Network:" in banner and "http://192.0.2.90:8770/" in banner
-    assert len({line.index("http:") for line in banner.splitlines() if "http:" in line}) == 1
-    print_viewer_banner(8770, title="Local", host="127.0.0.1", console=console)
-    assert "Network:" not in console.export_text()
+    banner = console.export_text().strip()
+    assert len(banner.splitlines()) == 1
+    assert banner.startswith("LAN:")
+    assert "http://192.0.2.90:8770/ (eth0)" in banner
+    assert "http://192.0.2.91:8770/ (eth0)" in banner
+    assert "Local:" not in banner
+    assert "docker0" not in banner and "tun0" not in banner
+
+    local_console = Console(record=True, file=io.StringIO(), width=120)
+    print_viewer_banner(8770, title="Local", host="127.0.0.1", console=local_console)
+    assert local_console.export_text() == ""
+
+    empty_console = Console(record=True, file=io.StringIO(), width=120)
+    monkeypatch.setattr(preview, "discover_host_ipv4s", lambda: [])
+    print_viewer_banner(8770, title="No LAN", console=empty_console)
+    assert empty_console.export_text() == ""
 
 
 def test_discover_without_ip(monkeypatch):
@@ -116,6 +132,25 @@ def test_visual_board_and_tool(profile):
         model = spec.compile()
         assert model.nq == 7
         np.testing.assert_allclose(model.geom("tool_box").size, [0.07, 0.06, 0.09])
+        table = model.geom("preview_table")
+        assert table.type[0] == int(mj.mjtGeom.mjGEOM_PLANE)
+        assert table.contype[0] == table.conaffinity[0] == 0
+        np.testing.assert_allclose(table.pos, [0.0, 0.0, 0.0])
+        assert table.matid[0] >= 0
+        assert model.light("preview_fill_light").type[0] == int(
+            mj.mjtLightType.mjLIGHT_DIRECTIONAL
+        )
+        assert mj.mj_name2id(model, mj.mjtObj.mjOBJ_TEXTURE, "preview_skybox") >= 0
+        assert mj.mj_name2id(model, mj.mjtObj.mjOBJ_TEXTURE, "preview_ground_tex") >= 0
+        # Visual stage must not alter dynamics or introduce contacts on RigidBodyModel.
+        rb_model = RigidBodyModel(name, tool_collision_box_m=(0.14, 0.12, 0.18)).model
+        assert mj.mj_name2id(rb_model, mj.mjtObj.mjOBJ_GEOM, "preview_table") == -1
+        data = mj.MjData(model)
+        data.qpos[:] = profile.ready_rad
+        mj.mj_forward(model, data)
+        assert all(
+            c.geom1 != table.id and c.geom2 != table.id for c in data.contact
+        )
     assert build_preview_spec(load_profile("configs/bare.yaml")).geom("tool_box") is None
 
 
