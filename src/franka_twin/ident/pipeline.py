@@ -19,6 +19,7 @@ from franka_twin.ident.friction import (
     fit_friction_suite,
 )
 from franka_twin.ident.latency import (
+    aggregate_step_latencies,
     estimate_chirp_frf_latency,
     estimate_momentum_latency,
     estimate_step_latency_detailed,
@@ -174,7 +175,13 @@ def run_offline_calibration(
     assert_disjoint_splits(train_runs, [val_run], [test_run])
     bare_rb = RigidBodyModel(robot_model)  # type: ignore[arg-type]
 
-    # 2. Latency identification (step + multi-step momentum + optional Chirp FRF)
+    # 2. Latency identification (multi-axis steps or single step_j4 + momentum + optional Chirp FRF)
+    steps_dir = session / "steps"
+    step_runs: dict[str, RunData] = {}
+    if steps_dir.is_dir():
+        for child in sorted(steps_dir.iterdir()):
+            if is_run_dir(child):
+                step_runs[child.name] = load_run(child, strict=True)
     step_run = _load_optional_run(session / "step_j4")
     chirp_run = _load_optional_run(session / "chirp_j4")
     cutoff = _command_cutoff(train_runs[0])
@@ -184,11 +191,28 @@ def run_offline_calibration(
             if run is not None and _command_cutoff(run) != cutoff:
                 raise ValueError("Inconsistent command_lpf_cutoff_hz across dynamic Runs")
 
-    check_cutoffs([*train_runs[1:], val_run, test_run, step_run, chirp_run])
+    check_cutoffs([*train_runs[1:], val_run, test_run, *step_runs.values(), step_run, chirp_run])
     latency_info: dict[str, Any] = {}
     delay_steps = delay_override
 
-    if step_run is not None:
+    if step_runs:
+        agg = aggregate_step_latencies(
+            step_runs,
+            allow_packet_drops=True,
+            cutoff_hz=float(cutoff) if cutoff is not None else 100.0,
+        )
+        latency_info["steps_multi"] = agg
+        if agg["recommended_delay_steps"] is not None:
+            latency_info["step"] = {
+                "delay_steps": agg["recommended_delay_steps"],
+                "source": "multi_step_aggregate",
+                "valid_count": agg["valid_count"],
+                "total_count": agg["total_count"],
+                "valid_delays": agg["valid_delays"],
+            }
+            if delay_steps is None:
+                delay_steps = agg["recommended_delay_steps"]
+    elif step_run is not None:
         step_res = estimate_step_latency_detailed(
             step_run.arrays["tau_cmd"],
             step_run.arrays["dq"],
