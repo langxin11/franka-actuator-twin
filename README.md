@@ -5,10 +5,10 @@
 ## 核心功能
 
 1. **控制延迟辨识（$L$）**  
-   通过 `motion.register_callback` 以 1 kHz 同步记录机器人状态与下一条指令 `(robot_state, next_command)`。从静止状态检测力矩阶跃的响应起点（`step`），用单步和多步广义动量平衡法扫描延迟，再用单轴对数扫频的频率响应函数（FRF）交叉验证。扫频分析包含时钟检查和零阶保持（ZOH）半个采样周期的修正。
+   通过 `motion.register_callback` 以 1 kHz 同步记录状态、时间和下一条指令 `(robot_state, dt, rel_time, abs_time, next_command)`。从静止状态检测力矩阶跃的响应起点（`step`），用单步和多步广义动量平衡法扫描延迟，再用单轴对数扫频的频率响应函数（FRF）交叉验证。扫频分析包含时钟检查和零阶保持（ZOH）半个采样周期的修正。
 
 2. **关节摩擦辨识（`M0–M5`）**  
-   `M0` 为无摩擦基线，`M1/M2` 使用 MuJoCo 原生摩擦与阻尼项（包括 `dof_dampingpoly`），`M3` 采用非对称库仑摩擦与黏性摩擦模型，`M4` 通过带上下界约束的耦合二次规划求解 Stribeck 模型。`M5` 为神经网络摩擦模型，安装 `[neural]` 后按需加载 PyTorch。辨识流程会屏蔽受干扰的样本、隔离不同数据集的滚动子窗，并在各阶段保持 100 Hz 因果低通滤波一致。导出到 `franky` 时，在连续速度域内验证摩擦补偿的折扣上限。
+   `M0` 为无摩擦基线，`M1/M2` 使用 MuJoCo 原生摩擦与阻尼项（包括 `dof_dampingpoly`），`M3` 采用非对称库仑摩擦与黏性摩擦模型，`M4` 通过带上下界约束的耦合二次规划求解 Stribeck 模型。`M5` 为神经网络摩擦模型，仅训练时需要 `[neural]`（PyTorch），回放与评测使用 NumPy。辨识流程会屏蔽受干扰的样本、隔离不同数据集的滚动子窗，并在各阶段保持 100 Hz 因果低通滤波一致。导出到 `franky` 时，在连续速度域内验证摩擦补偿的折扣上限。
 
 3. **末端负载辨识**  
    将裸臂与带载时从两个方向到达同一姿态的静止数据严格配对，辨识质量 $m$ 和质心，并核对 `m_ee`、`m_load`、`m_total` 三项质量。支持 CAD 或球体模型先验，处理从 MuJoCo `attachment` 到法兰坐标系的 `+135°` 变换。通过静态验证后，可用腕部优化激励轨迹 `inertia_wrist` 和离散分部求和法辨识惯量张量的六个独立分量（`--full-inertia`），并将结果投影到满足物理约束的范围内。
@@ -17,7 +17,25 @@
    使用 NumPy 和 SciPy 实现 Tsai、Park 和 Daniilidis 三种 `AX=XB` 求解方法，支持基于 15 个姿态的视觉可观测性秩分析和像素级二维光束法平差（BA）。ChArUco 检测按需加载 `[handeye]` 依赖，配置 `dictionary: auto` 时在首帧自动识别并锁定字典。联合估计零偏时，对重力与视觉残差进行白化后再融合，仅估计可观测的 `J2–J6`，屏蔽 `J1/J7`。
 
 5. **MuJoCo 数字孪生、`L1–L3` 评测与运行时控制**  
-   Panda 和 FR3 的纯刚体动力学模型包含工具碰撞盒和运动学限位。`ActuatorPlant` 以 1 kHz 直接施加力矩，支持 `M0–M4` 摩擦模型和统一的 `L1/L2/L3` 评测。控制流程采用五态停止状态机。`CalibratedFrankaRuntime` 可应用经核准的负载、关节零偏和摩擦补偿参数，并支持通过 `rollback` 回退。
+   Panda 和 FR3 的纯刚体动力学模型包含工具碰撞盒和运动学限位。`ActuatorPlant` 以 1 kHz 直接施加力矩，支持 `M0–M5` 摩擦模型和统一的 `L1/L2/L3` 评测。控制流程采用五态停止状态机。`CalibratedFrankaRuntime` 可应用经核准的负载、关节零偏和摩擦补偿参数，并支持通过 `rollback` 回退。
+
+## CLI 命令速览
+
+在仓库根目录运行 `uv run franka-twin <命令> --help` 查看参数。全局选项 `-v` / `--verbose` 放在命令前，`--version` 显示版本。
+
+| 命令 | 用途 | 需要硬件？ |
+|---|---|---|
+| `doctor` | 检查依赖、wheel、实时内核，可选读取设备状态 | 本机或回环无需，真机需机械臂 |
+| `preview` | 在 MuJoCo Studio 中预览采集或手眼轨迹并检查净空 | 否 |
+| `collect` | 预检或分阶段采集纯力矩 Run v2 | 默认无需，执行可用回环或真机 |
+| `calibrate` | 辨识延迟、负载与摩擦，选模并导出参数 | 否 |
+| `eval` | 在留出 Run 上比较标定模型与裸臂 M0 | 否 |
+| `export-load` | 导出 Desk 参数、URDF / MJCF 片段与部署清单 | 否 |
+| `joint-offset` | 从重力停留或手眼观测估计关节零偏 | 否 |
+| `handeye` | 交互采图、自动走位采图或离线求解 | 采图需相机及 FCI（真机或回环），求解无需 |
+| `ablation` | 逐项验证负载、零偏与摩擦补偿的闭环效果 | 复评分无需，执行可用回环或真机 |
+| `panda-server` | 启动本机 Panda FCI 同步步进仿真 | 否 |
+| `sim2sim` | 运行 M1、M2、M3 或全部合成实验 | 否 |
 
 ## 快速开始（`uv`）
 
@@ -49,7 +67,7 @@ uv run examples/step_latency.py
 
 ### 复用环境与数据
 
-- **首次运行或依赖有变化**时用 `uv run`。按需添加 `--extra`。本机 FCI 回环仿真用 `fci-sim`，现场采图用 `handeye`，M5 训练用 `neural`，夹爪预览用 `gripper`。
+- **首次运行或依赖有变化**时用 `uv run`。按需添加 `--extra`。本机 FCI 回环仿真用 `fci-sim`，现场采图用 `handeye`，M5 训练用 `neural`，夹爪预览用 `gripper`。`--extra all` 只包含 `neural` 和 `handeye`，装齐四项用 `--all-extras`。
 - **反复调参**时用 `uv run --no-sync` 跳过环境同步。它不会补装缺少的依赖。按锁文件复现实验时，先执行 `uv sync --locked`，并在同一次同步中指定所有需要保留的可选依赖。
 - **已有采集数据**时，把目录作为参数传给脚本。下面三条命令相互独立，请替换成实际路径。
 
@@ -109,7 +127,16 @@ uv run --no-sync franka-twin collect --sim --host 127.0.0.1 --profile configs/ba
   --stages step --step-joints 3 --session outputs/panda_sim_j4 --execute --yes
 ```
 
-每次采集使用新的会话目录。自定义 MJCF、标定参数、负载登记和步进时钟见 [Panda FCI 仿真指南](docs/panda-server.md)。
+服务端加 `--preview` 可在浏览器中只读观察仿真。每次采集使用新的会话目录。自定义 MJCF、标定参数、负载登记和步进时钟见 [Panda FCI 仿真指南](docs/panda-server.md)。
+
+### 离线轨迹预览
+
+先用 `--check-only` 逐点检查关节余量、速度、加速度和自碰撞。去掉该选项可启动 MuJoCo Studio 三维网页。可用 `--extra gripper` 自动挂载夹爪，或用 `--tool-mjcf <xml>` 指定工具。详见[预览与检查范围](docs/panda-server.md#离线轨迹预览)。
+
+```bash
+uv run franka-twin preview --profile configs/dm4310_d435i.yaml --stages all --check-only
+uv run --extra gripper franka-twin preview --poses configs/handeye_auto_poses.yaml
+```
 
 ### 真机采集
 
@@ -133,6 +160,10 @@ uv run --no-sync franka-twin collect --profile configs/dm4310_d435i.yaml \
 uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml \
   --session outputs/real_handeye --approve-collision-behavior
 ```
+
+傅里叶激励默认用 `sin4`。平顶窗首次采集加 `--fourier-window flat_top`。续跑时保留原会话和执行选项，使用 `--fourier-window flat_top --resume`。预览仅生成默认窗，执行前须另核对实际轨迹。
+
+采集后按 [M2 指南](docs/m2-calibration-and-eval.md) 用 `calibrate` 标定、`eval` 留出评测、`export-load` 核对负载。按 [M4 指南](docs/m3-handeye-and-runtime.md) 用 `ablation --score-dir` 复算已有对照，`ablation --execute` 会启动新的闭环实验。
 
 ## 项目文档
 

@@ -1,6 +1,35 @@
 # Panda FCI 同步步进仿真
 
-这个服务用于在本机用 `franky` 测试纯力矩控制器和采集程序。它复用 `franky-sim` 的 Server 5 协议、状态编码和模型库编译器，由本仓的 [ActuatorPlant](../src/franka_twin/sim/plant.py) 推进 Panda。进程只监听 IPv4 回环地址，同时服务一个客户端，不连接真机。
+这个服务用于在本机用 `franky` 测试纯力矩控制器和采集程序。它复用 `franky-sim` 的 Server 5 协议、状态编码和模型库编译器，由本仓的 [ActuatorPlant](../src/franka_twin/sim/plant.py) 推进 Panda。FCI 服务只监听 IPv4 回环地址，同时服务一个客户端，不连接真机。
+
+## 离线轨迹预览
+
+`franka-twin preview` 不连接机械臂、相机或 FCI 服务。它先逐采样点检查关节限位余量、速度、加速度和自碰撞，再用 MuJoCo Studio 在浏览器中播放三维目标轨迹。Menagerie 风格的深蓝棋盘地面只作视觉参照。加 `--check-only` 只打印分段表，不启动网页。全部通过返回 0，检查未通过返回 1，配置或启动错误返回 2。
+
+```bash
+# 采集轨迹，自动挂载 DM4310 夹爪和相机
+uv run --extra gripper franka-twin preview --profile configs/dm4310_d435i.yaml \
+  --stages dwells fourier wrist --port 8765
+
+# 手眼巡回，从 Ready 出发，逐姿态停留后返回 Ready
+uv run franka-twin preview --poses configs/handeye_auto_poses.yaml
+
+# 仅审核指定工具的碰撞几何，将 ./tool.xml 换成实际工具 MJCF
+uv run franka-twin preview --tool-mjcf ./tool.xml --stages all --check-only
+```
+
+| 预览模式 | CLI 选择方式 | 检查范围 |
+|---|---|---|
+| 采集（collect） | `--stages`，默认 `dwells fourier wrist`，可选 `all` | 裸臂配对停留用 `--profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml`。傅里叶幅值用 `--fourier-amplitude`（默认 0.25 rad） |
+| 手眼（handeye） | `--poses` 指向含 `poses_deg` 或 `poses_rad` 的 JSON/YAML（N×7） | 每段过渡 3.5 s，每姿态停留 0.5 s。预览额外显示返回 Ready 的路径，`handeye auto` 结束后不会自动返回。`--board-pos X,Y,Z` 可覆盖文件中的 `board_center_in_base_m`（基座系，m），标定板只显示，不参与碰撞检查 |
+
+当前 CLI 用互斥的 `--stages` 和 `--poses` 区分两种模式，不接受 `--mode collect` 或 `--mode handeye`。两者均可用 `--velocity-scale` 和 `--accel-scale` 指定限位比例（默认均为 0.35）。
+
+**核对工具和轨迹。** `--tool-mjcf <xml>` 优先挂载指定工具。否则，默认配置在安装 `[gripper]` 时按传感器、相机和参考开度自动装配，缺包时提示并退回 `fallback_collision_box_m`。裸法兰配置不自动装夹爪。预览和网页使用同一套几何，现场采集预检仍按自身配置使用碰撞盒或裸法兰。
+
+`ready`、`step`、`chirp` 只显示保持目标，不预测实际起点到 Ready 的路径或力矩响应。傅里叶预览使用 `sin4`，不接受 `--fourier-window`。换用 `flat_top` 须另行预演实际轨迹。表中 `Margin` 是最小关节角余量，`Hits` 是碰撞帧数，仍须独立检查工作台、标定板及线缆净空。
+
+**网页访问。** `--port` 默认 8765，占用时顺延，`--strict-port` 要求指定端口可用。按终端显示的实际网址打开，检测到局域网地址时会显示 LAN 链接。网页可经局域网访问，仅在受信任网络中开启，结束后按 Ctrl+C 退出。
 
 ## 启动和验证
 
@@ -39,6 +68,16 @@ uv run --no-sync franka-twin collect --sim --host 127.0.0.1 \
 
 在第一个终端按 Ctrl+C 退出。空闲、停止和重新连接均保留物理状态、滤波器、延迟队列和登记负载。要从初态开始新实验，请重启服务。
 
+### 实时观察仿真
+
+将第一个终端的启动命令换成下式。第二个终端照常运行回环客户端。
+
+```bash
+uv run --extra fci-sim franka-twin panda-server --preview --preview-port 8766
+```
+
+`--preview` 开启只读 MuJoCo Studio 观察器，`--preview-port` 可省略（首选 8766）。按网页横幅访问。观察器以最高 30 Hz 复制仿真时间、关节位置和速度，只保留最新帧。网页慢时丢弃显示帧，不改变 FCI 同步步进。此处显示 Plant 实际状态，离线 `preview` 显示目标轨迹。
+
 ### 只运行服务端回归
 
 停止独立的服务后执行下面的命令。`-m ""` 取消默认筛选，包含需要绑定回环端口的集成测试。
@@ -69,7 +108,7 @@ uv run --extra fci-sim franka-twin panda-server --mjcf ./panda.xml \
 | 字段 | 在仿真中的含义 |
 |---|---|
 | `delay_steps`、`command_lpf_cutoff_hz` | 力矩先排队，再经过可选的一阶低通。每拍 1 ms |
-| `friction_model`、`friction_params` | 使用 M0–M4 原始辨识参数。M5 不受支持 |
+| `friction_model`、`friction_params` | 使用 M0–M5 辨识参数。M5 从导出权重做 NumPy 回放，无需 PyTorch |
 | `armature`、`bias_torque_nm` | 七轴转子惯量和可选力矩偏置 |
 | `joint_offset_rad`、`observable_mask` | 上报角等于物理角减去零偏。如提供掩码，只在可观测轴应用 |
 | `payload` | 法兰坐标系下的 `mass_kg`、`com_m`、`inertia_col_major`。为 `null` 时不添加工具质量 |
