@@ -161,7 +161,7 @@ uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml
   --session outputs/real_handeye --approve-collision-behavior
 ```
 
-傅里叶激励默认用 `sin4`。平顶窗首次采集加 `--fourier-window flat_top`。续跑时保留原会话和执行选项，使用 `--fourier-window flat_top --resume`。预览仅生成默认窗，执行前须另核对实际轨迹。
+傅里叶激励默认用 `sin4`。平顶窗首次采集加 `--fourier-window flat_top`，可先在 `preview` 中传入相同的 `--fourier-window` 和 `--fourier-amplitude` 预演并检查净空。续跑时保留原会话和执行选项，使用 `--fourier-window flat_top --resume`。
 
 采集后按 [M2 指南](docs/m2-calibration-and-eval.md) 用 `calibrate` 标定、`eval` 留出评测、`export-load` 核对负载。按 [M4 指南](docs/m3-handeye-and-runtime.md) 用 `ablation --score-dir` 复算已有对照，`ablation --execute` 会启动新的闭环实验。
 

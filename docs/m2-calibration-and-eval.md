@@ -43,7 +43,7 @@ $$
 | `sin4`（默认） | $\sin^4(\pi t/T)$，两端缓慢衰减至零 | 复用默认激励，首尾低速样本较多 |
 | `flat_top` | 首尾各 12% 用 C² 连续的五次多项式渐入、渐出，中间 76% 为单位平台 | 延长有效激励，须重新检查速度、加速度和净空 |
 
-`--fourier-amplitude` 限制各轴偏离中心的幅值（默认 0.25 rad）。`uv run franka-twin collect --fourier-window flat_top` 只检查离线模板（8 s、0.18 rad），不连接设备。完整分段预检在执行时按实际参数进行。网页预览只生成 `sin4`，换窗后须另行预演，见[真机清单](m3-handeye-and-runtime.md#3-快速上真机前的精简过渡核对单)。
+`--fourier-amplitude` 限制各轴偏离中心的幅值（默认 0.25 rad）。`uv run franka-twin collect --fourier-window flat_top` 只检查离线模板（8 s、0.18 rad），不连接设备。完整四段预检可在执行前用 `franka-twin preview --fourier-window flat_top --fourier-amplitude <幅值> --check-only` 或三维网页预演，见[真机清单](m3-handeye-and-runtime.md#3-快速上真机前的精简过渡核对单)。
 
 续跑时，在原 `collect --execute --session <目录>` 命令上追加 `--resume`，保留配置、阶段、幅值、窗型和安全选项。程序在连接前核对 `campaign_manifest.json` 中的模式、配置名和机型。已有傅里叶分段时，续采该阶段不能换窗。完成且目录齐备的 Run 会跳过，待采子任务按大阶段重新预检和确认。故障后先按 [SOP](real-robot-sop.md#7-停止急停与错误恢复) 处理，不从中断帧继续，也不要用 `--overwrite` 覆盖证据。
 

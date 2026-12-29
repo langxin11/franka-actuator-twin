@@ -173,7 +173,7 @@ uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml \
 ```
 
 - [ ] 逐段核对工具几何、关节余量、速度、加速度和碰撞帧数。出现 `fallback_collision_box_m` 提示时仅作初筛。任何未通过项均停止，修正后重新检查。
-- [ ] 单独核对实际起点到 Ready、力矩激励响应和周围障碍。`preview` 对 `ready / step / chirp` 只显示保持目标，傅里叶使用 `sin4`。`collect` 不带 `--execute` 时只做模板预检。两者均不能批准实际执行，尤其不能据此放行 `flat_top` 或变更后的幅值。
+- [ ] 单独核对实际起点到 Ready、力矩激励响应和周围障碍。`preview` 对 `ready / step / chirp` 只显示保持目标；换用 `flat_top` 或修改幅值时必须在 `preview` 中显式传入对应的 `--fourier-window` 与 `--fourier-amplitude` 重新检查。`collect` 不带 `--execute` 时只做模板预检，不能替代现场实参预检与批准。
 
 1. 使用对应机型的 MuJoCo Plant 和真实末端几何检查每个候选轨迹、停止段、撤阶段与返回路径。覆盖允许的初态偏差、延迟、重力登记差异、摩擦与跟踪误差。拒绝路径中途越限和净空不足，即便两个端点都合格。
 2. 在相匹配的模拟服务器上回放实际控制编排。验证默认不执行、逐段确认、拒绝确认、目标超时、记录丢帧、控制异常、停止末帧和 v2 回读。故障注入仅在离线环境进行。模拟器初始 `m_ee` 可能非零，也要验证拒绝路径。

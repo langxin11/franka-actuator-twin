@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Event, Thread
+from typing import Literal
 
 import mujoco as mj
 import numpy as np
@@ -307,6 +308,7 @@ def build_collect_preview_segments(
     stages: Sequence[str] = ("dwells", "fourier", "wrist"),
     dwell_profile: RobotProfile | None = None,
     fourier_amplitude_rad: float = 0.25,
+    fourier_window: Literal["sin4", "flat_top"] = "sin4",
     velocity_scale: float = 0.35,
     accel_scale: float = 0.35,
     wrist_duration_s: float = 8.0,
@@ -320,6 +322,7 @@ def build_collect_preview_segments(
         stages=tuple(stages),
         dwell_profile=dwell_profile,
         fourier_amplitude_rad=fourier_amplitude_rad,
+        fourier_window=fourier_window,
         wrist_duration_s=wrist_duration_s,
         velocity_scale=velocity_scale,
         accel_scale=accel_scale,
@@ -390,6 +393,7 @@ def build_collect_preview_segments(
                     seed=101 + i,
                     lower_limits=lower + 0.05,
                     upper_limits=upper - 0.05,
+                    window=fourier_window,
                 )
                 segments.append(PreviewSegment(str(split["name"]), stage, *trajectory))
         elif stage == "wrist":

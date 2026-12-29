@@ -63,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--poses", help="Hand-eye poses_deg or poses_rad JSON/YAML file.")
     preview.add_argument("--dwell-profile", help="Profile supplying dwell_poses_deg.")
     preview.add_argument("--fourier-amplitude", type=float, default=0.25, help="Amplitude in rad.")
+    preview.add_argument(
+        "--fourier-window",
+        choices=["sin4", "flat_top"],
+        default="sin4",
+        help="Fourier trajectory envelope (default: sin4).",
+    )
     preview.add_argument("--velocity-scale", type=float, default=0.35)
     preview.add_argument("--accel-scale", type=float, default=0.35)
     preview.add_argument(
@@ -1007,6 +1013,7 @@ def _cmd_preview(args: argparse.Namespace) -> int:
             stages=ALL_CAMPAIGN_STAGES if "all" in args.stages else args.stages,
             dwell_profile=load_profile(args.dwell_profile) if args.dwell_profile else None,
             fourier_amplitude_rad=args.fourier_amplitude,
+            fourier_window=args.fourier_window,
             **scales,
         )
 

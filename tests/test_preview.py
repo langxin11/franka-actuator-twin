@@ -467,7 +467,39 @@ def test_preview_parser_and_rejection():
     assert ns.preview and ns.preview_port == 8770
     assert not parser.parse_args(["panda-server"]).preview
     assert parser.parse_args(["preview"]).port == 8765
+    assert parser.parse_args(["preview"]).fourier_window == "sin4"
+    assert (
+        parser.parse_args(["preview", "--fourier-window", "flat_top"]).fourier_window == "flat_top"
+    )
     assert cli.main(["preview", "--stages", "ready", "--board-pos", "1,2", "--check-only"]) == 2
+
+
+def test_preview_fourier_window_flat_top_differs_from_sin4(profile):
+    sin4 = build_collect_preview_segments(
+        profile, stages=("fourier",), fourier_amplitude_rad=0.25, fourier_window="sin4"
+    )
+    flat = build_collect_preview_segments(
+        profile, stages=("fourier",), fourier_amplitude_rad=0.25, fourier_window="flat_top"
+    )
+    assert [s.name for s in sin4] == [s.name for s in flat]
+    assert np.max(np.abs(flat[0].dq)) > np.max(np.abs(sin4[0].dq))
+    assert (
+        cli.main(
+            [
+                "preview",
+                "--profile",
+                "configs/bare.yaml",
+                "--stages",
+                "fourier",
+                "--fourier-amplitude",
+                "0.40",
+                "--fourier-window",
+                "flat_top",
+                "--check-only",
+            ]
+        )
+        == 0
+    )
 
 
 @pytest.mark.integration

@@ -20,14 +20,14 @@ uv run franka-twin preview --tool-mjcf ./tool.xml --stages all --check-only
 
 | 预览模式 | CLI 选择方式 | 检查范围 |
 |---|---|---|
-| 采集（collect） | `--stages`，默认 `dwells fourier wrist`，可选 `all` | 裸臂配对停留用 `--profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml`。傅里叶幅值用 `--fourier-amplitude`（默认 0.25 rad） |
+| 采集（collect） | `--stages`，默认 `dwells fourier wrist`，可选 `all` | 裸臂配对停留用 `--profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml`。傅里叶幅值用 `--fourier-amplitude`（默认 0.25 rad），窗型用 `--fourier-window {sin4,flat_top}`（默认 `sin4`） |
 | 手眼（handeye） | `--poses` 指向含 `poses_deg` 或 `poses_rad` 的 JSON/YAML（N×7） | 每段过渡 3.5 s，每姿态停留 0.5 s。预览额外显示返回 Ready 的路径，`handeye auto` 结束后不会自动返回。`--board-pos X,Y,Z` 可覆盖文件中的 `board_center_in_base_m`（基座系，m），标定板只显示，不参与碰撞检查 |
 
 当前 CLI 用互斥的 `--stages` 和 `--poses` 区分两种模式，不接受 `--mode collect` 或 `--mode handeye`。两者均可用 `--velocity-scale` 和 `--accel-scale` 指定限位比例（默认均为 0.35）。
 
 **核对工具和轨迹。** `--tool-mjcf <xml>` 优先挂载指定工具。否则，默认配置在安装 `[gripper]` 时按传感器、相机和参考开度自动装配，缺包时提示并退回 `fallback_collision_box_m`。裸法兰配置不自动装夹爪。预览和网页使用同一套几何，现场采集预检仍按自身配置使用碰撞盒或裸法兰。
 
-`ready`、`step`、`chirp` 只显示保持目标，不预测实际起点到 Ready 的路径或力矩响应。傅里叶预览使用 `sin4`，不接受 `--fourier-window`。换用 `flat_top` 须另行预演实际轨迹。表中 `Margin` 是最小关节角余量，`Hits` 是碰撞帧数，仍须独立检查工作台、标定板及线缆净空。
+`ready`、`step`、`chirp` 只显示保持目标，不预测实际起点到 Ready 的路径或力矩响应。傅里叶预览默认使用 `sin4`，可加 `--fourier-window flat_top` 预演平顶窗四段轨迹。表中 `Margin` 是最小关节角余量，`Hits` 是碰撞帧数，仍须独立检查工作台、标定板及线缆净空。
 
 **网页访问。** `--port` 默认 8765，占用时顺延，`--strict-port` 要求指定端口可用。按终端显示的实际网址打开，检测到局域网地址时会显示 LAN 链接。网页可经局域网访问，仅在受信任网络中开启，结束后按 Ctrl+C 退出。
 

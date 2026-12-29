@@ -125,12 +125,12 @@ uv run --no-sync franka-twin ablation --execute --host "<robot_ip>" --approve-co
 uv sync --locked --extra handeye --extra neural --extra gripper
 uv run --no-sync franka-twin preview --profile configs/bare.yaml \
   --dwell-profile configs/dm4310_d435i.yaml --stages ready step dwells fourier \
-  --fourier-amplitude 0.40 --check-only
+  --fourier-amplitude 0.40 --fourier-window flat_top --check-only
 ```
 
 **2. 现场放行与裸臂采集。** 按 [SOP 第 4 节](real-robot-sop.md#4-现场准备与-desk-负载核查) 隔离换装、核对实物和三零。带地址的检查也会写入碰撞阈值。以下仅供通过验收的授权人员使用，两处地址须一致。真机实时、纯力矩和人工确认要求同上，`collect` 在整阶段预检后逐大阶段确认 `RUN`。
 
-加强激励的候选为 `--fourier-amplitude 0.40 --fourier-window flat_top`。上一步预览使用 `sin4`，须另行预演平顶窗的实际四段轨迹。不要沿用其他窗型的幅值与放行结论，详见[轨迹检查](roadmap.md#41-激励轨迹幅值诊断与重采建议)。
+加强激励的候选为 `--fourier-amplitude 0.40 --fourier-window flat_top`（可在上一步预览中传入相同窗型与幅值直接三维预演，勿直接套用 `sin4` 的更高幅值，详见[轨迹检查](roadmap.md#41-激励轨迹幅值诊断与重采建议)）。
 
 ```bash
 uv run --no-sync examples/check_panda.py --host "<robot_ip>" --approve-collision-behavior
