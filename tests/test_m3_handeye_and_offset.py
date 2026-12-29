@@ -367,6 +367,7 @@ def test_fusion_optional_channels(rb, poses):
         identify_joint_offset_fusion(rb, bare_dwells=bare, sigma_tau_nm=0)
 
 
+@pytest.mark.integration
 def test_noisy_comparison_and_scoring_isolation(rb, poses):
     x, y = poses
     bare, loaded = dwells(rb, 0.003)

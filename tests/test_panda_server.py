@@ -106,6 +106,7 @@ def fci():
     return server
 
 
+@pytest.mark.integration
 def test_only_fresh_datagrams_step_the_plant(fci):
     from franky_sim.franka_server import Command, MessageHeader
 
@@ -183,6 +184,7 @@ def running_server(server):
         assert not thread.is_alive()
 
 
+@pytest.mark.integration
 def test_franky_server5_model_and_clock(fci, custom, params):
     import franky as f
 

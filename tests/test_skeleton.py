@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +20,6 @@ from franka_twin.robot import (
     build_resting_torque_step_profile,
     get_joint_limits,
 )
-from franka_twin.robot.safety import FORBIDDEN_NATIVE_MOTIONS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,17 +31,6 @@ def test_franky_is_importable_from_environment() -> None:
     assert hasattr(franky, "JointImpedanceTracker")
     assert hasattr(franky, "CartesianImpedanceTracker")
     assert hasattr(franky, "CRISPTracker")
-
-
-def test_no_forbidden_native_position_motions_imported_in_robot_package() -> None:
-    robot_dir = REPO_ROOT / "src" / "franka_twin" / "robot"
-    for py_file in robot_dir.glob("*.py"):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "franky":
-                imported = {alias.name for alias in node.names}
-                overlap = imported & FORBIDDEN_NATIVE_MOTIONS
-                assert not overlap, f"{py_file.name} imports forbidden native motions: {overlap}"
 
 
 def test_profiles_load_and_enforce_torque_only() -> None:

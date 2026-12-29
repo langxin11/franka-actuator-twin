@@ -326,6 +326,7 @@ def test_no_filter_or_window_crosses_gaps_or_bad_segments(dynamics):
     assert_allclose(separated.inertia_flange_3x3, split.inertia_flange_3x3, atol=1e-15)
 
 
+@pytest.mark.integration
 def test_raw_plant_wrist_run():
     # Plant records acceleration from the preceding interval at each observed state.
     plant = ActuatorPlant(PlantConfig(payload=TOOL, friction_model="M0"))

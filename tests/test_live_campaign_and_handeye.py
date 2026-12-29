@@ -263,6 +263,7 @@ def test_cli_collect_execute_safety_gates(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.integration
 def test_campaign_all_stages_and_dwell_extraction(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -518,7 +519,8 @@ class _MockCamera:
         pass
 
 
-def test_handeye_live_capture_and_cli_gates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.integration
+def test_handeye_live_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     pytest.importorskip("cv2")
     _install_fake_franky(monkeypatch)
     gripper = load_profile(GRIPPER_PROFILE)
@@ -635,7 +637,8 @@ def test_handeye_live_capture_and_cli_gates(monkeypatch: pytest.MonkeyPatch, tmp
     )
     assert len(auto_sess.frames) == 2
 
-    # 5. CLI safety gates on handeye capture / auto.
+
+def test_handeye_cli_safety_gates(tmp_path: Path) -> None:
     assert cli_main(["handeye", "capture", "--session", str(tmp_path / "he_cli")]) == 2
     assert (
         cli_main(

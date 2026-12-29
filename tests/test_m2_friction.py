@@ -83,6 +83,7 @@ def _plant_runs(name):
 
 
 @pytest.mark.parametrize("name", PARAMS)
+@pytest.mark.integration
 def test_plant_recovery_and_serialization(name, tmp_path):
     windows = _plant_runs(name)
     result = fit_friction_model(name, windows)
@@ -138,8 +139,8 @@ def _excited(lag=0):
     return _trace(0.55 * np.sin(13 * t) + 0.07 * np.cos(135 * t), lag)
 
 
-def test_classical_suite_is_torch_free_and_averages_nonlinear_bases():
-    assert "torch" not in sys.modules
+def test_classical_suite_is_torch_free_and_averages_nonlinear_bases(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
     run = _excited()
     v = run.arrays["dq"]
     run.arrays["tau_cmd"] += 0.09 * v * abs(v) + 0.065 * v**3
@@ -149,7 +150,6 @@ def test_classical_suite_is_torch_free_and_averages_nonlinear_bases():
     suite = fit_friction_suite(windows)
     assert suite.keys() == PARAMS.keys()
     assert friction.FRICTION_MODELS.keys() >= suite.keys()
-    assert "torch" not in sys.modules
     for key, truth in PARAMS["M2"].items():
         assert_allclose(suite["M2"].params[key], truth, atol=1e-10)
     assert_allclose(suite["M2"].train_rmse_per_joint, 0, atol=1e-12)
@@ -311,6 +311,7 @@ def test_integrated_noisy_latency_and_registered_gravity():
 
 
 @pytest.mark.parametrize("duration, ambiguous", [(3, False), (5, True)])
+@pytest.mark.integration
 def test_integrated_latency_on_noisy_plant(duration, ambiguous):
     profile = load_profile(Path(__file__).resolve().parents[1] / "configs/bare.yaml")
     run = generate_fourier_run(profile, duration_s=duration, delay_steps=2, noise_std_dq=5e-4)
@@ -356,6 +357,7 @@ def test_missing_neural_dependency(monkeypatch):
         fit_friction_model("M5", data)
 
 
+@pytest.mark.integration
 def test_optional_neural_roundtrip_and_cleanup(tmp_path):
     torch = pytest.importorskip("torch")
     data = build_friction_windows([_releases()], Arm(), smooth_velocity=False, bias_torque=BIAS)

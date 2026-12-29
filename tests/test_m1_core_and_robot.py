@@ -130,6 +130,14 @@ def test_pose_and_error_bindings():
         assert extract_active_errors(source) == ["joint_reflex"]
 
 
+def test_complete_capture_requires_first_tick():
+    rec = TorqueRunRecorder()
+    tick(rec.on_step, 2)
+    tick(rec.on_step, 3, finished=True)
+    with pytest.raises(RuntimeError, match="first tick"):
+        rec.to_run_data({}, require_complete=True)
+
+
 def test_recorder_and_complete_contract(run, tmp_path):
     assert run.meta["first_tick_seen"] and run.meta["motion_finished_seen"]
     assert run.meta["t_robot_ms_source"] == "robot_state"

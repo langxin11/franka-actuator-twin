@@ -281,6 +281,7 @@ def synthetic():
     return frames_to_run_data(frames, {"reference_active": True}), cfg, settings
 
 
+@pytest.mark.integration
 def test_truth_and_wrong_model_all_levels(synthetic):
     run, cfg, settings = synthetic
     wrong = replace(cfg, friction_model="M0", friction_params=None)
@@ -350,6 +351,7 @@ def test_l1_window_mean_before_rms_and_discrete_impulse():
     assert_allclose(l1.rmse_nm["per_joint"], expected, atol=1e-12)
 
 
+@pytest.mark.integration
 def test_failed_replay_preserves_denominator_and_earlier_horizon(synthetic):
     run, cfg, _ = synthetic
     commands = run.arrays["tau_cmd"].copy()

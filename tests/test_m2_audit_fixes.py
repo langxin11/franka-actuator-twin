@@ -187,8 +187,8 @@ def test_filter_warms_before_delay_and_resets_at_clock_break(smooth):
     )
 
 
-@pytest.fixture
-def session(monkeypatch):
+@pytest.fixture(scope="module")
+def simulated_runs():
     plant = ActuatorPlant(
         PlantConfig(friction_model="M0", delay_steps=2, command_lpf_cutoff_hz=100)
     )
@@ -200,6 +200,13 @@ def session(monkeypatch):
             [plant.step(cmd) for cmd in commands],
             {"experiment_id": name, "command_lpf_cutoff_hz": 100},
         )
+    return runs
+
+
+@pytest.fixture
+def session(monkeypatch, simulated_runs):
+    # Tests mutate metadata and arrays, but need only one plant simulation.
+    runs = deepcopy(simulated_runs)
     monkeypatch.setattr(pipeline, "_load_optional_run", lambda path: runs.get(path.name))
     return runs
 
@@ -255,7 +262,8 @@ def test_pipeline_static_gate_and_explicit_zero(session, tmp_path, dwells, prior
         pipeline, "identify_static_payload", lambda *a, **kw: replace(prior, static_accepted=False)
     )
     monkeypatch.setattr(pipeline, "identify_dynamic_inertia", lambda *a, **kw: pytest.fail())
-    report = _calibrate(tmp_path, delay_override=0, full_inertia=True)
+    with pytest.warns(RuntimeWarning, match="UNMODELED PAYLOAD WARNING"):
+        report = _calibrate(tmp_path, delay_override=0, full_inertia=True)
     assert report["delay_steps"] == 0
     assert report["payload"]["static_accepted"] is False
     assert report["inertia_excitability"] == {}
@@ -328,8 +336,10 @@ def test_unmodeled_payload_warning_in_pipeline(session, tmp_path):
     for run in session.values():
         run.meta["profile"] = "dm4310_d435i"
     session["loaded_dwells"] = _trace(9, 200)
-    with pytest.warns(RuntimeWarning, match="UNMODELED PAYLOAD WARNING"):
+    with pytest.warns(RuntimeWarning) as emitted:
         report_loaded = _calibrate(tmp_path / "loaded_out", delay_override=0, full_inertia=True)
+    assert any("UNMODELED PAYLOAD WARNING" in str(w.message) for w in emitted)
+    assert any("--full-inertia was skipped" in str(w.message) for w in emitted)
     assert any("UNMODELED PAYLOAD WARNING" in w for w in report_loaded["warnings"])
     assert any("--full-inertia was skipped" in w for w in report_loaded["warnings"])
     params = json.loads((tmp_path / "loaded_out" / "calibrated_params.json").read_text())

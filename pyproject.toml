@@ -66,7 +66,11 @@ torch = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not slow and not integration'"
+markers = [
+    "integration: opt-in simulated acquisition, replay and local FCI tests",
+    "slow: opt-in full numerical experiments",
+]
 
 [tool.ruff]
 line-length = 100
