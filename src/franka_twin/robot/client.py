@@ -169,8 +169,22 @@ class FrankaClient:
         snapshot = self.read_snapshot()
         return bool(recovered) and not snapshot.has_errors
 
-    def set_load_safe(self, payload: PayloadSpec) -> RobotSnapshot:
+    def set_load_safe(
+        self,
+        payload: PayloadSpec,
+        *,
+        readback_timeout_s: float = 0.25,
+        readback_poll_s: float = 0.015,
+    ) -> RobotSnapshot:
         payload.validate()
+        if (
+            not np.isfinite([readback_timeout_s, readback_poll_s]).all()
+            or readback_timeout_s < 0.0
+            or readback_poll_s <= 0.0
+        ):
+            raise ValueError(
+                "readback_timeout_s must be nonnegative and readback_poll_s must be positive"
+            )
         before = self.read_snapshot()
         if before.has_errors or getattr(self.robot, "is_in_control", False):
             raise RuntimeError("Cannot configure the payload during active control or a fault")
@@ -179,9 +193,25 @@ class FrankaClient:
         before.assert_runtime_load("fci")
         assert_no_double_load(before.m_ee, payload.mass_kg)
         self.robot.set_load(payload.mass_kg, list(payload.com_m), list(payload.inertia_col_major))
-        after = self.read_snapshot()
-        after.assert_runtime_load("fci", payload)
-        return after
+        # Poll briefly so the FCI UDP state stream reflects the newly written payload rather
+        # than failing on a stale pre-write datagram read at 0 ms.
+        deadline = time.monotonic() + readback_timeout_s
+        last_exc: RuntimeError | None = None
+        while True:
+            after = self.read_snapshot()
+            if after.m_ee > ZERO_LOAD_TOL_KG:
+                after.assert_runtime_load("fci", payload)
+            try:
+                after.assert_runtime_load("fci", payload)
+                return after
+            except RuntimeError as exc:
+                if "readback mismatch" not in str(exc):
+                    raise
+                last_exc = exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise last_exc
+            time.sleep(min(readback_poll_s, remaining))
 
     def _checked_position(self, q: np.ndarray) -> np.ndarray:
         q = _vector(q, "joint position")

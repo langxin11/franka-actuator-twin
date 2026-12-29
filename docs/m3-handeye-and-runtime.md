@@ -48,7 +48,7 @@ uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwell
 
 ### 1.4 采图与留出验证
 
-采图需要 `[handeye]`、相机和 FCI 连接。`handeye capture` 不发运动命令，回车采图，`d` 删除上一帧，`s` 查看状态，`q` 保存退出。`handeye auto --poses configs/handeye_auto_poses.yaml` 会以纯力矩模式走位，须预检并逐姿态确认，提前核对退出路径。离线预览包含返回 Ready，当前 `auto` 采图循环结束后不会自动回 Ready。两者均要求 `--session`，用 `--profile` 选择工具与标定板，真机连接须按 SOP 核准 `--host` 与 `--approve-collision-behavior`。
+采图需要 `[handeye]`、相机和 FCI 连接。`handeye capture` 不发运动命令，回车采图，`d` 删除上一帧，`s` 查看状态，`q` 保存退出。`handeye auto --poses configs/handeye_auto_poses.yaml` 以纯力矩模式走位，仅做运动学与视觉采集，默认使用 `--desk-load-mode runtime`（允许三零、仅 Desk `m_ee` 或仅 FCI `m_load` 单源负载，仍严格拦截 `m_ee > 0` 且 `m_load > 0` 的双倍负载及总质量不一致；可用 `--desk-load-mode` 覆盖）。程序完成全部姿态与段间 `stride=1` 预检后，在摘要中打印当前 `m_ee / m_load / m_total`，默认在开头统一确认一次 `RUN` 连续采集并每帧增量落盘（需要逐姿态确认时加 `--confirm-per-pose`）。离线预览包含返回 Ready，当前 `auto` 采图循环结束后不会自动回 Ready。两者均要求 `--session`，用 `--profile` 选择工具与标定板，真机连接须按 SOP 核准 `--host` 与 `--approve-collision-behavior`。
 
 默认静止窗口 `--settle-s 0.5`，每帧至少 `--min-corners 12` 个角点。`--width` 和 `--height` 覆盖配置中的彩色图尺寸，`--no-save-images` 省略 PNG。回环使用 `--sim --host 127.0.0.1`，仍需相机。
 
@@ -149,8 +149,17 @@ uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml --stage
   --velocity-scale 0.75 --accel-scale 0.75 --check-only
 ```
 
-### 3.3 新实验放行
+### 3.3 新实验放行与推荐顺序
 
-- 按 [SOP 第 4 节](real-robot-sop.md#4-现场准备与-desk-负载核查)隔离换装，核对实物、地址、急停和净空。配对辨识须检查 `m_ee == m_load == m_total == 0`，实物带载三零另需专项许可。裸臂使用 `configs/bare.yaml`，通过 `--dwell-profile configs/dm4310_d435i.yaml` 复用同一组停留目标。
-- 先完成离线检查和回环预演。即使只读状态，连接也会写入碰撞阈值。仅限通过验收的授权人员使用 `PREEMPT_RT`、`RealtimeConfig.Enforce`、纯力矩模式和 `--approve-collision-behavior`。真机严禁 `--yes`。`collect` 整阶段预检后逐大阶段在 TTY 确认 `RUN`，闭环消融逐条件确认。
+推荐的标准真机实验顺序（避免反复拆装夹爪导致手眼外参漂移，并让手眼走位在准确重力补偿下更平稳）：
+
+1. **裸臂动力学采集**（Desk `m_ee == m_load == m_total == 0`）：使用 `configs/bare.yaml` + `--dwell-profile configs/dm4310_d435i.yaml` 采集 `step`、`bare_dwells` 与 `fourier`。
+2. **装紧夹爪定型后采带载动力学并标定负载**（仍保持三零配对，或按批准方案采集）：采 `loaded_dwells`、`fourier`、`wrist`，离线跑 `calibrate` 配对解出质量/质心并用 `export-load` 核对 Desk 参数。
+3. **将已核准的夹爪负载登记到 Desk（`m_ee = m, m_load = 0`）**：在机械臂静止时核对 `m_total == m_ee`，确保后续无须再拆卸夹爪。
+4. **在最终装夹与负载补偿下执行手眼采图与零偏融合**：运行 `handeye auto`（默认 `--desk-load-mode runtime`，完成全量 `stride=1` 预检后统一确认一次 `RUN` 并增量保存）或 `handeye capture`，随后离线运行 `handeye solve` 与 `joint-offset` 融合，再视需要开展 M4 闭环消融。
+
+放行要求：
+
+- 按 [SOP 第 4 节](real-robot-sop.md#4-现场准备与-desk-负载核查)隔离换装，核对实物、地址、急停和净空。配对辨识须检查 `m_ee == m_load == m_total == 0`，实物带载三零另需专项许可。
+- 先完成离线检查和回环预演。即使只读状态，连接也会写入碰撞阈值。仅限通过验收的授权人员使用 `PREEMPT_RT`、`RealtimeConfig.Enforce`、纯力矩模式和 `--approve-collision-behavior`。真机严禁 `--yes`。`collect` 整阶段预检后逐大阶段在 TTY 确认 `RUN`，`handeye auto` 全姿态预检后默认统一确认一次 `RUN`（可选 `--confirm-per-pose`），闭环消融逐条件确认。
 - 新采集使用新会话目录，禁止覆盖现场证据。按第 2.1 节核准登记方式和起点，逐条件回读负载。出现异常按 [SOP 第 7 节](real-robot-sop.md#7-停止急停与错误恢复)停止和处置，禁止自动重试。

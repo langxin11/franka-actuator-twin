@@ -146,7 +146,9 @@ uv run --extra gripper franka-twin preview --poses configs/handeye_auto_poses.ya
 
 现场使用前先在离线阶段准备环境。需要 D435i 采图时，执行 `uv sync --locked --extra handeye`，同时指定其他所需的可选依赖。以下命令均使用 `--no-sync` 复用已核验的环境。
 
-真机执行要求使用 `PREEMPT_RT` 内核和 `RealtimeConfig.Enforce` 实时调度策略，显式传入 `--approve-collision-behavior`，并在交互式终端（TTY）中逐阶段确认。真机模式拒绝使用 `--yes` 跳过确认。`collect` 在每个大阶段完成预检后要求输入大写 `RUN`，一次确认覆盖提示中列出的所有子任务。使用 `--resume` 时请核对原会话和剩余子任务。
+真机执行要求使用 `PREEMPT_RT` 内核和 `RealtimeConfig.Enforce` 实时调度策略，显式传入 `--approve-collision-behavior`，并在交互式终端（TTY）中确认。真机模式拒绝使用 `--yes` 跳过确认。`collect` 在每个大阶段完成预检后要求输入大写 `RUN`，一次确认覆盖提示中列出的所有子任务；使用 `--resume` 时请核对原会话和剩余子任务。`handeye auto` 默认使用 `--desk-load-mode runtime`（允许单源 Desk/FCI 负载或三零、严禁双倍负载），完成全姿态 `stride=1` 预检后默认统一确认一次 `RUN` 并增量保存（可选 `--confirm-per-pose`）。
+
+推荐的标准真机顺序：**裸臂动力学采集（三零）→ 装紧夹爪定型后采带载动力学并标定负载 → 将夹爪负载登记到 Desk（`m_ee`）→ 在最终装夹与负载补偿下执行 `handeye auto` / `capture` 与 `joint-offset` 融合**，详见[M3/M4 指南](docs/m3-handeye-and-runtime.md#33-新实验放行与推荐顺序)。
 
 ```bash
 # 仅适用于裸法兰 Panda。将 <robot_ip> 替换为已核准的地址。只取一次状态，不发送运动命令。

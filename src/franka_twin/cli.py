@@ -338,6 +338,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON or YAML file containing poses_deg or poses_rad (N x 7) for 'handeye auto'.",
     )
+    p_he.add_argument(
+        "--desk-load-mode",
+        default="runtime",
+        choices=["runtime", "bare-only", "explicit-nonzero"],
+        help=(
+            "Desk/FCI load check mode for 'handeye auto' "
+            "(default: runtime; allows single-source Desk/FCI load or zero, forbids double load)."
+        ),
+    )
+    p_he.add_argument(
+        "--confirm-per-pose",
+        action="store_true",
+        help="Confirm before each pose in 'handeye auto' instead of once after full preflight.",
+    )
     p_he.add_argument("--settle-s", type=float, default=0.5, help="Stationary polling window in seconds.")
     p_he.add_argument("--min-corners", type=int, default=12, help="Minimum ChArUco corners per frame.")
     p_he.add_argument("--width", type=int, default=None, help="Optional color stream width override.")
@@ -1220,6 +1234,8 @@ def _cmd_handeye(
     sim: bool = False,
     approve_collision_behavior: bool = False,
     poses_path: str | None = None,
+    desk_load_mode: Literal["runtime", "bare-only", "explicit-nonzero"] = "runtime",
+    confirm_per_pose: bool = False,
     settle_s: float = 0.5,
     min_corners: int = 12,
     width: int | None = None,
@@ -1309,7 +1325,8 @@ def _cmd_handeye(
                 poses_rad,  # type: ignore[arg-type]
                 session,
                 profile=profile,
-                desk_load_mode=profile.desk_load_mode,  # type: ignore[arg-type]
+                desk_load_mode=desk_load_mode,
+                confirm_per_pose=confirm_per_pose,
                 settle_s=settle_s,
                 min_corners=min_corners,
                 save_images=save_images,
@@ -1533,6 +1550,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             sim=args.sim,
             approve_collision_behavior=args.approve_collision_behavior,
             poses_path=args.poses,
+            desk_load_mode=args.desk_load_mode,
+            confirm_per_pose=args.confirm_per_pose,
             settle_s=args.settle_s,
             min_corners=args.min_corners,
             width=args.width,

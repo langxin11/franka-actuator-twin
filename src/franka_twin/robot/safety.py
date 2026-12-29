@@ -161,17 +161,39 @@ def assert_load_readback_matches(
         or abs(m_load - expected.mass_kg) > mass_tol
         or abs(m_total - expected.mass_kg) > mass_tol
     ):
-        raise RuntimeError("Payload mass readback mismatch")
+        raise RuntimeError(
+            f"Payload mass readback mismatch: expected={expected.mass_kg:.6f} kg, "
+            f"got m_ee={m_ee:.6f}, m_load={m_load:.6f}, m_total={m_total:.6f} kg "
+            f"(tol={mass_tol:g} kg)"
+        )
     com = np.asarray(com_load, dtype=float)
     inertia = np.asarray(inertia_load, dtype=float)
     if inertia.shape == (3, 3):
         inertia = inertia.ravel(order="F")
     if com.shape != (3,) or not np.allclose(com, expected.com_m, atol=com_tol, rtol=0):
-        raise RuntimeError("Payload COM readback mismatch")
+        max_err = (
+            float(np.max(np.abs(com - np.asarray(expected.com_m, dtype=float))))
+            if com.shape == (3,)
+            else float("nan")
+        )
+        raise RuntimeError(
+            f"Payload COM readback mismatch: expected={list(expected.com_m)}, "
+            f"got={com.tolist()} (max|diff|={max_err:.6g} m, tol={com_tol:g} m; "
+            f"m_ee={m_ee:.6f}, m_load={m_load:.6f}, m_total={m_total:.6f} kg)"
+        )
     if inertia.shape != (9,) or not np.allclose(
         inertia, expected.inertia_col_major, atol=inertia_tol, rtol=0
     ):
-        raise RuntimeError("Payload inertia readback mismatch")
+        max_err = (
+            float(np.max(np.abs(inertia - np.asarray(expected.inertia_col_major, dtype=float))))
+            if inertia.shape == (9,)
+            else float("nan")
+        )
+        raise RuntimeError(
+            f"Payload inertia readback mismatch: expected={list(expected.inertia_col_major)}, "
+            f"got={inertia.tolist()} (max|diff|={max_err:.6g} kg·m², tol={inertia_tol:g} kg·m²; "
+            f"m_ee={m_ee:.6f}, m_load={m_load:.6f}, m_total={m_total:.6f} kg)"
+        )
 
 
 def extract_active_errors(errors_obj: Any) -> list[str]:

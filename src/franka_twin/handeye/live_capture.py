@@ -403,21 +403,31 @@ def run_automated_handeye_capture(
     *,
     profile: RobotProfile,
     session_id: str | None = None,
-    desk_load_mode: DeskLoadMode = "bare-only",
+    desk_load_mode: DeskLoadMode = "runtime",
     move_duration_s: float = 3.5,
     settle_s: float = 0.8,
     min_corners: int = 12,
     velocity_scale: float = 0.3,
     accel_scale: float = 0.3,
     save_images: bool = True,
+    confirm_per_pose: bool = False,
     confirm_fn: Callable[[str], bool] | None = None,
 ) -> HandEyeSession:
-    """Automated torque-mode hand-eye capture with full inter-pose preflight."""
+    """Automated torque-mode hand-eye capture with full inter-pose preflight.
+
+    Defaults to ``desk_load_mode="runtime"`` (allows zero, Desk-only ``m_ee``,
+    or FCI-only ``m_load`` while still forbidding double load) and a single
+    upfront ``RUN`` confirmation after full stride=1 preflight, saving
+    incrementally after every captured frame.
+    """
     from franka_twin.robot.campaign import default_interactive_confirm, resolve_tool_geometry
+    from franka_twin.robot.safety import assert_bare_desk_load
     from franka_twin.sim.dynamics import RigidBodyModel
 
     if confirm_fn is None:
         confirm_fn = default_interactive_confirm
+    if desk_load_mode not in ("bare-only", "explicit-nonzero", "runtime"):
+        raise ValueError(f"Invalid desk_load_mode: {desk_load_mode!r}")
     poses = np.asarray(poses_rad, dtype=np.float64)
     if poses.ndim != 2 or poses.shape[1] != 7 or len(poses) == 0 or not np.isfinite(poses).all():
         raise ValueError("poses_rad must be a non-empty finite (N, 7) array")
@@ -427,8 +437,17 @@ def run_automated_handeye_capture(
     max_vel = vel_lim * velocity_scale
     max_acc = acc_lim * accel_scale
 
-    # Preflight every pose and every inter-pose quintic transition before moving.
+    # Verify load invariants and preflight every pose and inter-pose transition before moving.
     snap = client.read_snapshot()
+    if desk_load_mode == "runtime":
+        snap.assert_runtime_load("none")
+    else:
+        assert_bare_desk_load(
+            snap.m_ee,
+            snap.m_load,
+            snap.m_total,
+            allow_nonzero=desk_load_mode == "explicit-nonzero",
+        )
     prev_q = snap.q.copy()
     for i, target_q in enumerate(poses):
         hit, contacts = rb.check_self_collision(target_q)
@@ -451,23 +470,44 @@ def run_automated_handeye_capture(
             raise RuntimeError(f"Hand-eye transition to pose {i} failed preflight: {issues[:3]}")
         prev_q = target_q.copy()
 
+    def _load_line(s) -> str:
+        return f"Load ({desk_load_mode}): m_ee={s.m_ee:.4f}, m_load={s.m_load:.4f}, m_total={s.m_total:.4f} kg"
+
+    if not confirm_per_pose:
+        est_s = len(poses) * (move_duration_s + 0.3 + settle_s)
+        summary = (
+            f"Hand-eye auto tour ({len(poses)} poses, incremental save)\n"
+            f"{_load_line(snap)}\n"
+            f"First target q (deg): {np.round(np.rad2deg(poses[0]), 2).tolist()}\n"
+            f"Last target q (deg):  {np.round(np.rad2deg(poses[-1]), 2).tolist()}\n"
+            f"Per pose: move {move_duration_s:.2f} s + settle {settle_s:.2f} s "
+            f"(~{est_s:.0f} s total)\n"
+            f"Dense stride=1 preflight: CLEAR ({len(poses)}/{len(poses)} poses)"
+        )
+        if not confirm_fn(summary):
+            raise RuntimeError("Hand-eye auto capture declined by operator; nothing saved.")
+
     out_dir = Path(session_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     sid = session_id or out_dir.name
     intr = camera.get_intrinsics()
     frames: list[HandEyeFrame] = []
     frozen_dict: str | None = None if board.dictionary == "auto" else board.dictionary
+    saved_session: HandEyeSession | None = None
 
     for i, target_q in enumerate(poses):
-        summary = (
-            f"Hand-eye auto pose {i + 1}/{len(poses)}\n"
-            f"Target q (deg): {np.round(np.rad2deg(target_q), 2).tolist()}\n"
-            f"Move duration: {move_duration_s:.2f} s, settle: {settle_s:.2f} s\n"
-            "Stride=1 preflight: CLEAR"
-        )
-        if not confirm_fn(summary):
-            print(f"Skipping pose {i}.")
-            continue
+        if confirm_per_pose:
+            snap_pose = client.read_snapshot()
+            summary = (
+                f"Hand-eye auto pose {i + 1}/{len(poses)}\n"
+                f"{_load_line(snap_pose)}\n"
+                f"Target q (deg): {np.round(np.rad2deg(target_q), 2).tolist()}\n"
+                f"Move duration: {move_duration_s:.2f} s, settle: {settle_s:.2f} s\n"
+                "Stride=1 preflight: CLEAR"
+            )
+            if not confirm_fn(summary):
+                print(f"Skipping pose {i}.")
+                continue
         client.move_joints_torque(
             target_q,
             duration_s=move_duration_s,
@@ -498,11 +538,14 @@ def run_automated_handeye_capture(
                 frozen_dict = detected
                 print(f"  [LOCK] Frozen ChArUco dictionary: {frozen_dict}")
             frames.append(frame)
+            saved_session = _finalize_and_save(out_dir, sid, board, intr, frames, frozen_dict)
             print(
                 f"  [OK] {frame_id}: {len(frame.corner_ids)} corners, "
-                f"vel={frame.max_vel_rad_s:.5f} rad/s"
+                f"vel={frame.max_vel_rad_s:.5f} rad/s (saved {len(frames)}/{len(poses)})"
             )
         except Exception as exc:
             print(f"  [WARN] Pose {i} capture rejected ({exc}); keeping prior {len(frames)} frames.")
 
+    if saved_session is not None:
+        return saved_session
     return _finalize_and_save(out_dir, sid, board, intr, frames, frozen_dict)

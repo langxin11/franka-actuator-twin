@@ -206,7 +206,9 @@ uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml \
 2. **批准连接**。确认将写入的碰撞参数与现场要求一致。按本机流程完成解锁、控制权和 FCI 激活。FER 进入 FCI 后保持确认弹窗开启，FR3 按对应版本完成确认，界面操作以[厂商 FCI 启动说明](https://frankarobotics.github.io/docs/doc/libfranka/docs/getting_started.html)为准。此时才允许一个经审核的客户端按明确的主机、机型和 `RealtimeConfig.Enforce` 连接。
 3. **从同一新鲜状态复核**。在无运动且模式允许时检查 `RobotMode.Idle`、`robot.has_errors` 为假、速度稳定、关节值有限及三个质量。每项须有限、非负，并核对 $\lvert m_{\rm total}-m_{\rm ee}-m_{\rm load}\rvert\le10^{-4}$ kg。辨识时另调用 [assert_bare_desk_load](../src/franka_twin/robot/safety.py)，逐项应不超过 `ZERO_LOAD_TOL_KG = 1e-4` kg。每次切换工具、重连、恢复和开始新段都重查。`allow_nonzero=True` 只跳过零值检查，例外协议须显式批准、单独建模并隔离数据。
 4. **运行时加载**。对所有 `robot.set_load` 调用，**包括目标质量为零的调用**，先确认 `m_ee` 为零，查明已有 `m_load` 的来源。只在无控制循环且配置修改获准时，由审核过的 `set_load_safe` 路径调用 `robot.set_load(mass, com, inertia)`。单独使用 `assert_no_double_load` 无法代替这一流程。
-5. **读回后才许可运动**。比较目标和新状态的 `m_load`、`F_x_Cload`、`I_load` 以及 `m_total`、`F_x_Ctotal`、`I_total`。Desk 路线也核对 `F_x_Cee`、`I_ee`。质心以法兰为原点，单位 m，惯量绕质心且轴平行法兰，单位 kg·m²，传参为九元素列主序。按事前规定的容差逐项比较，保留写前、写后快照。任何不一致都停止。`set_load_safe` 会自动回读并校验 FCI 负载与总质量，仍须独立核对总质心、总惯量和现场记录。
+5. **读回后才许可运动**。比较目标和新状态的 `m_load`、`F_x_Cload`、`I_load` 以及 `m_total`、`F_x_Ctotal`、`I_total`。Desk 路线也核对 `F_x_Cee`、`I_ee`。质心以法兰为原点，单位 m，惯量绕质心且轴平行法兰，单位 kg·m²，传参为九元素列主序。按事前规定的容差逐项比较，保留写前、写后快照。任何不一致都停止。`set_load_safe` 在写入后会短轮询等待 FCI UDP 状态刷新（默认每 15 ms、最长 250 ms）再核验回读，超时或防双倍负载违规时立即报错并打印期望与实测三质量及偏差，仍须独立核对总质心、总惯量和现场记录。
+
+**推荐标准真机顺序。** 先完成裸臂动力学采集（三零）→ 装紧夹爪定型后采集带载动力学并标定配对负载 → 将核准后的夹爪负载登记到 Desk（`m_ee = m, m_load = 0`）→ 在最终装夹与负载补偿下运行 `handeye auto` / `handeye capture`（`auto` 默认 `--desk-load-mode runtime`，仍禁止双倍负载）与 `joint-offset` 融合，避免二次拆装破坏手眼外参。
 
 **用 `export-load` 核对 Desk 部署。** 在离线工作站运行以下命令，导出不会改动 Desk，也不会批准参数。
 
@@ -239,6 +241,7 @@ uv run --no-sync franka-twin export-load --params outputs/real_cal/calibrated_pa
 - [ ] `collect --execute` 必须给出 `--session`。`--stages all` 按 `ready / step / dwells / fourier / wrist / chirp` 顺序执行，默认只选前四项。每个大阶段先核对最新状态并完成全部待执行子轨迹和必要返回路径的预检，再显示计划。
 - [ ] 在 TTY 中逐大阶段输入大写 `RUN`。一次确认覆盖所列全部子任务，包括必要的回 Ready、各轴正负阶跃或多个傅里叶分段。其他输入跳过该阶段，仍可能提示下一阶段。若需中止实验，不得批准后续动作。执行异常会中断采集，禁止自动恢复。
 - [ ] 每个采集子任务结束后单独校验、回读并原子发布 Run v2，再原子更新 `campaign_manifest.json`。`ready` 只记录完成状态。核对 `campaign.log`、清单与实际目录，标记 `done` 不代表数据质量合格。
+- [ ] `handeye auto` 完成全部姿态与段间 `stride=1` 预检后，默认在摘要中展示当前 `m_ee / m_load / m_total` 并统一确认一次 `RUN` 连续采集且每帧增量保存（需要逐姿态确认可加 `--confirm-per-pose`）；默认 `--desk-load-mode runtime` 允许单源 Desk/FCI 负载或三零，严禁双倍负载。
 - [ ] 仅在复核原会话后，在同一 `--execute --session <目录>` 命令上加 `--resume`，保留机型、配置、仿真或真机模式、负载、窗型、幅值和限位缩放。核实已完成 Run 的三文件与完整性，再逐阶段预检并确认余项。清单与文件不符时停下排查，禁止用 `--overwrite` 覆盖。故障后须先完成[第 7 节](#7-停止急停与错误恢复)，独立决定恢复和重新放行，不续接中断帧。
 
 ### 6.2 逐段放行

@@ -623,6 +623,16 @@ def test_handeye_live_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     monkeypatch.setattr("franka_twin.robot.client.time.sleep", _sleep_tick)
     auto_dir = tmp_path / "auto_he"
     auto_cam = _MockCamera(intr, [views[0][1], views[1][1]], _mono)
+    auto_summaries: list[str] = []
+
+    def _confirm_once(summary: str) -> bool:
+        auto_summaries.append(summary)
+        return True
+
+    # Single-source Desk load (m_ee > 0, m_load = 0) works under default desk_load_mode="runtime".
+    fake_robot.state.m_ee = 0.77
+    fake_robot.state.m_load = 0.0
+    fake_robot.state.m_total = 0.77
     auto_sess = run_automated_handeye_capture(
         client,
         auto_cam,
@@ -633,12 +643,134 @@ def test_handeye_live_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         move_duration_s=1.5,
         settle_s=0.06,
         save_images=False,
-        confirm_fn=lambda _s: True,
+        confirm_fn=_confirm_once,
     )
     assert len(auto_sess.frames) == 2
+    assert len(auto_summaries) == 1
+    assert "m_ee=0.7700" in auto_summaries[0]
+    assert "m_load=0.0000" in auto_summaries[0]
+    assert "m_total=0.7700" in auto_summaries[0]
+
+    # Single-source FCI load (m_load > 0, m_ee = 0) and confirm_per_pose=True.
+    fake_robot.state.m_ee = 0.0
+    fake_robot.state.m_load = 0.77
+    fake_robot.state.m_total = 0.77
+    per_pose_summaries: list[str] = []
+    auto_cam_pp = _MockCamera(intr, [views[0][1], views[1][1]], _mono)
+    auto_sess_pp = run_automated_handeye_capture(
+        client,
+        auto_cam_pp,
+        board,
+        np.asarray([views[0][0], views[1][0]], dtype=np.float64),
+        tmp_path / "auto_he_per_pose",
+        profile=gripper,
+        move_duration_s=1.5,
+        settle_s=0.06,
+        save_images=False,
+        confirm_per_pose=True,
+        confirm_fn=lambda s: (per_pose_summaries.append(s), True)[1],
+    )
+    assert len(auto_sess_pp.frames) == 2
+    assert len(per_pose_summaries) == 2
+    assert all("m_load=0.7700" in s for s in per_pose_summaries)
+
+    # Incremental save persists frame 0 even if pose 1 capture fails.
+    inc_dir = tmp_path / "auto_he_incremental"
+    blank = np.zeros_like(views[0][1])
+    inc_cam = _MockCamera(intr, [views[0][1], blank], _mono)
+    inc_sess = run_automated_handeye_capture(
+        client,
+        inc_cam,
+        board,
+        np.asarray([views[0][0], views[1][0]], dtype=np.float64),
+        inc_dir,
+        profile=gripper,
+        move_duration_s=1.5,
+        settle_s=0.06,
+        save_images=False,
+        confirm_fn=lambda _s: True,
+    )
+    assert len(inc_sess.frames) == 1
+    assert len(load_handeye_session(inc_dir).frames) == 1
+
+    # Declining upfront confirmation moves nothing and writes no session.
+    declined_dir = tmp_path / "auto_he_declined"
+    with pytest.raises(RuntimeError, match="declined"):
+        run_automated_handeye_capture(
+            client,
+            _MockCamera(intr, [views[0][1]], _mono),
+            board,
+            np.asarray([views[0][0]], dtype=np.float64),
+            declined_dir,
+            profile=gripper,
+            move_duration_s=1.5,
+            settle_s=0.06,
+            save_images=False,
+            confirm_fn=lambda _s: False,
+        )
+    assert not (declined_dir / "session.json").exists()
+
+    # Double load (m_ee > 0 and m_load > 0) and mismatched m_total are strictly blocked.
+    fake_robot.state.m_ee = 0.5
+    fake_robot.state.m_load = 0.5
+    fake_robot.state.m_total = 1.0
+    with pytest.raises(RuntimeError, match="Double load"):
+        run_automated_handeye_capture(
+            client,
+            _MockCamera(intr, [views[0][1]], _mono),
+            board,
+            np.asarray([views[0][0]], dtype=np.float64),
+            tmp_path / "auto_he_double",
+            profile=gripper,
+            move_duration_s=1.5,
+            settle_s=0.06,
+            save_images=False,
+            confirm_fn=lambda _s: True,
+        )
+    fake_robot.state.m_ee = 0.5
+    fake_robot.state.m_load = 0.0
+    fake_robot.state.m_total = 0.9
+    with pytest.raises(RuntimeError, match="Load mismatch"):
+        run_automated_handeye_capture(
+            client,
+            _MockCamera(intr, [views[0][1]], _mono),
+            board,
+            np.asarray([views[0][0]], dtype=np.float64),
+            tmp_path / "auto_he_bad_total",
+            profile=gripper,
+            move_duration_s=1.5,
+            settle_s=0.06,
+            save_images=False,
+            confirm_fn=lambda _s: True,
+        )
+    fake_robot.state.m_ee = fake_robot.state.m_load = fake_robot.state.m_total = 0.0
 
 
 def test_handeye_cli_safety_gates(tmp_path: Path) -> None:
+    from franka_twin.cli import build_parser
+
+    parser = build_parser()
+    ns_default = parser.parse_args(
+        ["handeye", "auto", "--session", str(tmp_path / "s"), "--poses", "configs/handeye_auto_poses.yaml"]
+    )
+    assert ns_default.desk_load_mode == "runtime"
+    assert ns_default.confirm_per_pose is False
+    ns_custom = parser.parse_args(
+        [
+            "handeye",
+            "auto",
+            "--session",
+            str(tmp_path / "s"),
+            "--poses",
+            "configs/handeye_auto_poses.yaml",
+            "--desk-load-mode",
+            "bare-only",
+            "--confirm-per-pose",
+        ]
+    )
+    assert ns_custom.desk_load_mode == "bare-only"
+    assert ns_custom.confirm_per_pose is True
+
     assert cli_main(["handeye", "capture", "--session", str(tmp_path / "he_cli")]) == 2
     assert (
         cli_main(

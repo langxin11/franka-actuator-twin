@@ -567,12 +567,93 @@ def test_snapshot_recovery_and_load_safety():
     robot.set_load.assert_not_called()
     robot.state.m_total = 0.0
     robot.set_load.side_effect = None
-    with pytest.raises(RuntimeError, match="readback"):
-        client.set_load_safe(PAYLOAD)
+    with pytest.raises(RuntimeError, match="readback") as exc_info:
+        client.set_load_safe(PAYLOAD, readback_timeout_s=0.03, readback_poll_s=0.01)
+    msg = str(exc_info.value)
+    assert "expected=0.500000" in msg
+    assert "m_ee=0.000000" in msg and "m_load=0.000000" in msg and "m_total=0.000000" in msg
     assert robot.moves == []
     robot.set_load.side_effect = robot._write_load
     client.set_load_safe(PAYLOAD)
     np.testing.assert_array_equal(client.read_snapshot().F_x_Cload, PAYLOAD.com_m)
+
+
+def test_set_load_safe_polls_stale_udp_readback_and_reports_details(monkeypatch):
+    robot = OfflineRobot()
+    client = FrankaClient(robot=robot)
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def fake_mono() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        now[0] += dt
+
+    monkeypatch.setattr("franka_twin.robot.client.time.monotonic", fake_mono)
+    monkeypatch.setattr("franka_twin.robot.client.time.sleep", fake_sleep)
+
+    # Simulate 2 stale pre-write UDP datagrams (m_load=0) before state refreshes on poll #3.
+    reads_after_write = [0]
+
+    def delayed_write(mass, com, inertia):
+        reads_after_write[0] = 0
+        pending = (mass, np.array(com), np.array(inertia).reshape((3, 3), order="F"))
+
+        orig_read = client.read_snapshot
+
+        def patched_read():
+            reads_after_write[0] += 1
+            if reads_after_write[0] >= 3:
+                robot.state.m_load = robot.state.m_total = pending[0]
+                robot.state.F_x_Cload = pending[1]
+                robot.state.I_load = pending[2]
+            return orig_read()
+
+        monkeypatch.setattr(client, "read_snapshot", patched_read)
+
+    robot.set_load.side_effect = delayed_write
+    snap = client.set_load_safe(PAYLOAD, readback_timeout_s=0.25, readback_poll_s=0.015)
+    assert snap.m_load == pytest.approx(PAYLOAD.mass_kg)
+    assert reads_after_write[0] == 3
+    assert len(sleeps) == 2
+
+    # Anti-double-load during readback fails fast without sleeping.
+    robot2 = OfflineRobot()
+    client2 = FrankaClient(robot=robot2)
+    sleeps.clear()
+    now[0] = 0.0
+
+    def corrupt_desk_write(mass, com, inertia):
+        robot2.state.m_ee = 0.2
+        robot2.state.m_load = mass
+        robot2.state.m_total = 0.2 + mass
+
+    robot2.set_load.side_effect = corrupt_desk_write
+    with pytest.raises(RuntimeError, match="zero Desk m_ee"):
+        client2.set_load_safe(PAYLOAD, readback_timeout_s=0.25, readback_poll_s=0.015)
+    assert sleeps == []
+
+    # COM / inertia mismatch errors include diagnostics and expected/got details.
+    with pytest.raises(RuntimeError, match="max\\|diff\\|"):
+        assert_load_readback_matches(
+            PAYLOAD,
+            PAYLOAD.mass_kg,
+            np.zeros(3),
+            PAYLOAD.inertia_col_major,
+            0.0,
+            PAYLOAD.mass_kg,
+        )
+    with pytest.raises(RuntimeError, match="max\\|diff\\|"):
+        assert_load_readback_matches(
+            PAYLOAD,
+            PAYLOAD.mass_kg,
+            PAYLOAD.com_m,
+            np.eye(3),
+            0.0,
+            PAYLOAD.mass_kg,
+        )
 
 
 @pytest.fixture
