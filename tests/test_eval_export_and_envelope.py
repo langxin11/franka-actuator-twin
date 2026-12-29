@@ -11,7 +11,9 @@ import pytest
 
 from franka_twin import cli
 from franka_twin.core import export_calibrated_load, load_profile, load_run, save_run
+from franka_twin.ident.pipeline import _json_safe
 from franka_twin.robot import (
+    CalibratedParameters,
     CampaignConfig,
     build_fourier_trajectory,
     get_joint_limits,
@@ -21,6 +23,7 @@ from franka_twin.robot.safety import DEFAULT_JOINT_DAMPING, DEFAULT_JOINT_STIFFN
 from franka_twin.sim import (
     cad_scaled_dm4310_payload,
     default_m1_friction_params,
+    default_m3_friction_params,
     default_panda_armature,
     evaluate_run_against_params,
     generate_fourier_run,
@@ -28,6 +31,7 @@ from franka_twin.sim import (
     render_eval_report_md,
 )
 from test_campaign_ux_and_resume import client as client
+from test_m2_mujoco_plant import m5_params
 
 
 def test_flat_top_excitation_and_derivatives():
@@ -251,6 +255,54 @@ def test_evaluate_matching_run(params, tmp_path, capsys):
         assert token in md
 
 
+def test_m5_calibrated_parameters_and_closed_loop_replay(params, tmp_path):
+    weights = m5_params()
+    data = json.loads(params.read_text())
+    data.update(
+        friction_model="M5",
+        friction_params=weights,
+        delay_steps=0,
+        armature_source="explicit_prior",
+        command_lpf_cutoff_hz=None,
+        warnings=["Check coverage"],
+    )
+    params.write_text(json.dumps(_json_safe(data), allow_nan=False))
+    bundle = CalibratedParameters.from_json(params)
+    assert bundle.friction_model == "M5" and not bundle.approved
+    assert bundle.franky_friction_approx is None
+    assert bundle.friction_params == _json_safe(weights)
+    run = generate_fourier_run(
+        load_profile("configs/bare.yaml"),
+        duration_s=1.01,
+        amplitude=0.04,
+        delay_steps=0,
+        friction_model="M5",
+        friction_params=weights,
+        payload=cad_scaled_dm4310_payload(),
+    )
+    run.meta.update(
+        reference_active=True,
+        stiffness=DEFAULT_JOINT_STIFFNESS.tolist(),
+        damping=DEFAULT_JOINT_DAMPING.tolist(),
+        split="validation",
+        role="test_final",
+    )
+    path = save_run(tmp_path / "run", run)
+    out = tmp_path / "eval"
+    report = evaluate_run_against_params(path, params, out)
+    assert report == json.loads((out / "eval_report.json").read_text())
+    assert "Calibrated · M5" in (out / "report.md").read_text()
+    assert "Check coverage" in report["warnings"]
+    scores = report["models"]["Calibrated"]
+    assert np.isfinite(scores["l1"]["rmse_nm"]["all_7"])
+    assert scores["l2"]["horizons"]["1000"]["endpoint_mae_deg"]["all_7"] < 1e-8
+    assert scores["l3"]["scorable"] and scores["l3"]["q_rmse_deg"]["all_7"] < 1e-8
+    data["friction_params"] = default_m3_friction_params()
+    params.write_text(json.dumps(_json_safe(data)))
+    with pytest.raises(ValueError, match="M5"):
+        evaluate_run_against_params(path, params, out)
+
+
 def test_eval_bare_and_missing_reference(params, tmp_path):
     run = generate_fourier_run(load_profile("configs/bare.yaml"), duration_s=0.2, amplitude=0.001)
     path = save_run(tmp_path / "run", run)
@@ -309,3 +361,9 @@ def test_calibration_markdown():
     ]:
         assert value in md
     assert "None" not in md and "nan" not in md
+    assert "no `test_final` scores for M5" in md
+    for split in ("val_select", "test_final"):
+        report[split]["M5"] = scores
+    md = render_calibration_report_md(report)
+    assert md.count("| M5 | All-7 | 0.123 | — | — | 0.456 | — |") == 2
+    assert "M5 was fitted" not in md and "cannot replay" not in md

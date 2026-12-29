@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 import franka_twin.ident.friction as friction
-from franka_twin.core import load_profile
+from franka_twin.core import load_profile, save_run
 from franka_twin.core.run import RunData
 from franka_twin.ident import (
     FrictionFitResult,
@@ -25,6 +27,7 @@ from franka_twin.ident import (
     fit_friction_suite,
     run_data_fingerprint,
 )
+from franka_twin.ident.pipeline import _json_safe, run_offline_calibration
 from franka_twin.sim import (
     ActuatorPlant,
     PlantConfig,
@@ -34,6 +37,8 @@ from franka_twin.sim import (
     frames_to_run_data,
     generate_fourier_run,
 )
+from franka_twin.sim.plant import _m5_forward, plant_config_from_params
+from test_m2_mujoco_plant import m5_params
 
 H = 0.001
 ROTOR = np.linspace(0.035, 0.065, 7)
@@ -355,6 +360,105 @@ def test_missing_neural_dependency(monkeypatch):
     data = build_friction_windows([_releases()], Arm(), smooth_velocity=False)
     with pytest.raises(ImportError, match="neural"):
         fit_friction_model("M5", data)
+
+
+def test_m5_numpy_export_is_independent_and_strict(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    data = build_friction_windows([_releases()], Arm(), smooth_velocity=False)
+    params = m5_params()
+    model = replace(fit_friction_model("M0", data), model_name="M5", params=params)
+    exported = model.to_plant_friction_params()
+    assert not np.shares_memory(exported["cg_scale"], params["cg_scale"])
+    for branch in ("dynamic", "static"):
+        for key, value in params[branch].items():
+            copy = exported[branch][key]
+            assert_allclose(copy, value)
+            assert not np.shares_memory(copy, value)
+    for invalid in ({}, {**params, "static": params["dynamic"]}, {**params, "unknown": 1}):
+        with pytest.raises(ValueError, match="M5"):
+            replace(model, params=invalid).to_plant_friction_params()
+    params["dynamic"]["b2"][0, 0] = np.inf
+    with pytest.raises(ValueError, match="M5"):
+        model.to_plant_friction_params()
+
+
+def test_m5_export_matches_torch():
+    torch = pytest.importorskip("torch")
+    data = build_friction_windows([_releases()], Arm(), smooth_velocity=False, bias_torque=BIAS)
+    model = fit_friction_model("M5", data, epochs=2, seed=42)
+    exported = model.to_plant_friction_params()
+    assert exported["feature_version"] == 1 and exported["v_transition"] == 0.005
+    assert_allclose(exported["cg_scale"], [5, 30, 10, 16, 3, 3, 1])
+    rng = np.random.default_rng(17)
+    for name, inputs in (("dynamic", 4), ("static", 3)):
+        assert all(a.dtype == np.float64 for a in exported[name].values())
+        x = rng.normal(size=(32, 7, inputs)).astype(np.float32)
+        with torch.no_grad():
+            expected = np.stack(
+                [
+                    net(torch.from_numpy(x[:, j])).numpy()
+                    for j, net in enumerate(model.params[name])
+                ],
+                axis=1,
+            )
+        actual = _m5_forward(exported[name], x)
+        assert np.max(np.abs(actual - expected)) < 1e-6
+
+
+@pytest.mark.integration
+def test_m5_calibration_selection_and_export(tmp_path):
+    pytest.importorskip("torch")
+    friction = dict(coulomb_neg=0.5, coulomb_pos=0.5)
+    armature = default_panda_armature()
+    plant = ActuatorPlant(
+        PlantConfig(friction_model="M3", friction_params=friction, armature=armature)
+    )
+    # Drive through both releases with steady sliding intervals on all axes.
+    frames = []
+    for sign in (1, -1):
+        for speed in np.r_[
+            np.zeros(30), np.linspace(0, 0.1, 31), np.full(90, 0.1), np.linspace(0.1, 0, 31)
+        ]:
+            q, v = plant.q_raw, plant.dq
+            accel = (sign * speed - v) / plant.config.dt
+            mass = plant.true_rb.mass_matrix(q) + np.diag(armature)
+            u = mass @ accel + plant.true_rb.coriolis(q, v)
+            frames.append(plant.step(u + sign * 0.5))
+    save_run(tmp_path / "03_fourier_train_slow", frames_to_run_data(frames, {}))
+    for seed, name in enumerate(("05_fourier_val_select", "06_fourier_test_final")):
+        run = generate_fourier_run(
+            load_profile("configs/bare.yaml"),
+            duration_s=0.4,
+            amplitude=0.01,
+            seed=seed,
+            friction_model="M3",
+            friction_params=friction,
+            delay_steps=0,
+        )
+        save_run(tmp_path / name, run)
+    out = tmp_path / "calibration"
+    report = run_offline_calibration(
+        tmp_path,
+        out,
+        models=("M0", "M5"),
+        no_neural=False,
+        delay_override=0,
+        armature=armature,
+        generate_plots=False,
+    )
+    for split in ("val_select", "test_final"):
+        assert report[split].keys() == {"M0", "M5"}
+        assert report[split]["M5"]["l2"]["full_failure_reason"] is None
+    assert report["selected_model"] == "M5"
+    assert (out / "friction_models/M5.pt").is_file()
+    fit = FrictionFitResult.load(out / "friction_models/M5.json")
+    saved = json.loads((out / "calibrated_params.json").read_text())
+    assert saved["friction_model"] == "M5"
+    assert saved["friction_params"] == _json_safe(fit.to_plant_friction_params())
+    (out / "friction_models/M5.pt").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="M5 weight digest mismatch"):
+        FrictionFitResult.load(out / "friction_models/M5.json")
+    ActuatorPlant(plant_config_from_params(saved)).step(np.zeros(7))
 
 
 @pytest.mark.integration

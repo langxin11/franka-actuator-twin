@@ -1,5 +1,7 @@
 """Offline rigid-body, direct torque, friction and observation timing checks."""
 
+import json
+import sys
 from pathlib import Path
 
 import mujoco as mj
@@ -10,6 +12,7 @@ from numpy.testing import assert_allclose
 from franka_twin.core.profile import load_profile
 from franka_twin.core.run import DATASET_PATHS, RunData
 from franka_twin.ident import estimate_step_latency
+from franka_twin.ident.pipeline import _json_safe
 from franka_twin.robot.safety import PayloadSpec
 from franka_twin.sim import (
     PANDA_TORQUE_LIMITS,
@@ -25,6 +28,7 @@ from franka_twin.sim import (
     rot_z,
     solve_friction_box_qp,
 )
+from franka_twin.sim.plant import plant_config_from_params
 
 PROFILE = load_profile(Path(__file__).resolve().parents[1] / "configs/dm4310_d435i.yaml")
 READY = PROFILE.ready_rad
@@ -251,6 +255,144 @@ def test_box_friction_stick_slip_and_direction(model):
         assert_allclose(
             plant.data.site("flange").xpos, plant.true_rb.flange_pose(plant.data.qpos)[:3, 3]
         )
+
+
+def m5_params():
+    rng = np.random.default_rng(52)
+
+    def network(inputs, outputs):
+        return {
+            "w1": rng.normal(0, 0.3, (7, 12, inputs)),
+            "b1": rng.normal(0, 0.3, (7, 12)),
+            "w2": rng.normal(0, 0.3, (7, outputs, 12)),
+            "b2": rng.normal(0, 0.3, (7, outputs)),
+        }
+
+    return dict(
+        feature_version=1,
+        cg_scale=np.arange(1.0, 8.0),
+        v_transition=0.005,
+        dynamic=network(4, 1),
+        static=network(3, 2),
+    )
+
+
+def test_m5_json_prediction_and_box_qp(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    p = m5_params()
+    bundle = dict(
+        friction_model="M5",
+        friction_params=p,
+        armature=np.full(7, 0.1),
+        joint_offset_rad=np.full(7, 0.01),
+        delay_steps=0,
+        payload=None,
+    )
+    config = plant_config_from_params(json.loads(json.dumps(_json_safe(bundle), allow_nan=False)))
+    plant = ActuatorPlant(config)
+    v = np.array([-0.2, -0.005, -0.002, 0, 0.001, 0.005, 0.2])
+    plant.reset(READY, v)
+    bias = plant.true_rb.bias_forces(READY, v)
+    g = plant.reg_rb.gravity(plant.q_raw)
+    mass = plant.true_rb.mass_matrix(READY) + np.diag(config.armature)
+    u = np.linspace(-1.5, 1.5, 7)
+    w = u + g - bias + mass @ v / config.dt
+
+    def forward(net, j, x):
+        hidden = np.tanh(net["w1"][j] @ x + net["b1"][j])
+        return np.logaddexp(0, net["w2"][j] @ hidden + net["b2"][j])
+
+    direction = np.array([-1, -1, 0, 0, 0, 1, 1])
+    bounds = np.empty((7, 2))
+    for j, speed in enumerate(abs(v)):
+        q, cg = READY[j] / 2, bias[j] / p["cg_scale"][j]
+        static = forward(p["static"], j, [q, direction[j], cg])
+        blend = np.exp(-((speed / p["v_transition"]) ** 2))
+        for i, sign in enumerate((-1, 1)):
+            dynamic = forward(p["dynamic"], j, [q, sign, cg, speed])[0]
+            bounds[j, i] = sign * (blend * static[i] + (1 - blend) * dynamic)
+    assert_allclose(plant._friction_bounds(READY, v, bias), bounds.T, atol=1e-13)
+    prediction = plant.predict_step_friction(READY, v, u, g)
+    assert_allclose(plant._last_motion_dir, ZERO)
+    plant.step(u)
+    assert_allclose(plant._last_motion_dir, direction)
+    assert_allclose(plant.last_friction, prediction, atol=1e-12)
+    assert box_qp_kkt_residual(mass, w, prediction, *bounds.T) < 1e-9
+    assert_allclose(plant.dq, config.dt * np.linalg.solve(mass, w - prediction))
+    assert plant.dq @ prediction >= 0
+
+
+def test_m5_direction_memory_is_local_to_rollout(bare):
+    plant = ActuatorPlant(PlantConfig(friction_model="M5", friction_params=m5_params()))
+    v = np.linspace(-0.009, 0.009, 7)
+    plant.reset(READY, v)
+    mass = bare.mass_matrix(READY)
+    gravity = bare.gravity(READY)
+    # Cancel incoming momentum in one step, then drive against the static upper bounds.
+    plant.step(bare.coriolis(READY, v) - mass @ v / plant.config.dt)
+    assert_allclose(plant.dq, ZERO, atol=1e-13)
+    _, cold = plant._friction_bounds(READY, ZERO, gravity)
+    _, warm = plant._friction_bounds(READY, ZERO, gravity, last_dir=np.sign(v))
+    assert not np.allclose(cold, warm)
+    drive = mass @ np.ones(7)
+    plant.predict_step_friction(READY, -v, ZERO, gravity)
+    assert_allclose(plant.predict_step_friction(READY, ZERO, cold + drive, gravity), cold)
+    plant.step(warm + drive)
+    assert_allclose(plant.last_friction, warm)
+    plant.reset(READY)
+    assert_allclose(plant._last_motion_dir, ZERO)
+    plant.step(cold + drive)
+    assert_allclose(plant.last_friction, cold)
+
+
+def test_m5_smooth_blend_and_stable_softplus():
+    p = m5_params()
+    for name in ("static", "dynamic"):
+        p[name]["w2"].fill(0)
+    p["static"]["b2"][:] = [1.0, 1000.0]
+    p["dynamic"]["b2"].fill(-1000.0)
+    plant = ActuatorPlant(PlantConfig(friction_model="M5", friction_params=p))
+    v = np.array([0, 0.001, 0.002, 0.004, 0.005, 0.01, 0.2])
+    blend = np.exp(-((v / 0.005) ** 2))
+    with np.errstate(over="raise"):
+        lo, hi = plant._friction_bounds(READY, v, ZERO)
+    assert_allclose(-lo, blend * np.logaddexp(0, 1), atol=1e-15)
+    assert_allclose(hi, blend * 1000, atol=1e-15)
+    assert np.all(np.diff(lo) > 0) and np.all(np.diff(hi) < 0)
+    assert np.all((lo < 0) & (hi > 0))
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("feature_version", 2),
+        ("feature_version", True),
+        ("cg_scale", np.ones(6)),
+        ("cg_scale", [1] * 6 + [0]),
+        ("cg_scale", [1] * 6 + [np.inf]),
+        ("v_transition", -1),
+        ("v_transition", np.nan),
+        ("v_transition", [0.005]),
+        ("dynamic.w1", np.zeros((7, 12, 3))),
+        ("dynamic.b1", np.zeros((7, 1, 12))),
+        ("static.w2", np.zeros((7, 1, 12))),
+        ("static.b2", np.full((7, 2), np.nan)),
+        ("dynamic.extra", 0),
+        ("static", {}),
+        ("extra", 1),
+        ("dynamic", None),
+    ],
+)
+def test_m5_rejects_invalid_parameters(key, value):
+    params = m5_params()
+    branch, _, field = key.rpartition(".")
+    target = params[branch] if branch else params
+    if value is None:
+        del target[field]
+    else:
+        target[field] = value
+    with pytest.raises(ValueError, match="M5"):
+        ActuatorPlant(PlantConfig(friction_model="M5", friction_params=params))
 
 
 @pytest.mark.parametrize("delay", range(11))

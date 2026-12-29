@@ -13,7 +13,12 @@ import numpy as np
 
 from franka_twin.core.export_load import payload_from_dict
 from franka_twin.core.run import DATASET_PATHS, RunData
-from franka_twin.ident.friction import FrictionModelName
+from franka_twin.ident.friction import (
+    M5_DIRECTION_THRESHOLD,
+    M5_PLANT_KEYS,
+    FrictionModelName,
+    validate_m5_params,
+)
 from franka_twin.robot.runtime import CalibratedParameters
 from franka_twin.robot.safety import PayloadSpec, RobotModel
 from franka_twin.sim.dynamics import (
@@ -35,6 +40,7 @@ class PlantConfig:
       M2: coulomb, viscous, d2, d3 (resistance d2*abs(v)*v + d3*v**3)
       M3: coulomb_neg, viscous_neg, coulomb_pos, viscous_pos
       M4: coulomb, stribeck_delta, v_stribeck (>0, default 0.05 rad/s), viscous
+      M5: feature_version, cg_scale, v_transition, dynamic and static network weights
 
     M3/M4 shift both dry bounds by signed viscous torque at the current speed.
     payload is physical. Only registered_payload contributes to the reported load.
@@ -154,12 +160,15 @@ _FRICTION_KEYS = {
     "M2": ("coulomb", "viscous", "d2", "d3"),
     "M3": ("coulomb_neg", "viscous_neg", "coulomb_pos", "viscous_pos"),
     "M4": ("coulomb", "stribeck_delta", "v_stribeck", "viscous"),
+    "M5": M5_PLANT_KEYS,
 }
 
 
-def _friction_parameters(config: PlantConfig) -> dict[str, np.ndarray]:
+def _friction_parameters(config: PlantConfig) -> dict[str, Any]:
     if config.friction_model not in _FRICTION_KEYS:
         raise ValueError(f"Unsupported friction model {config.friction_model!r}")
+    if config.friction_model == "M5":
+        return validate_m5_params(config.friction_params)
     keys = _FRICTION_KEYS[config.friction_model]
     values = config.friction_params or {}
     unknown = values.keys() - set(keys)
@@ -172,6 +181,14 @@ def _friction_parameters(config: PlantConfig) -> dict[str, np.ndarray]:
     if "v_stribeck" in params and np.any(params["v_stribeck"] <= 0):
         raise ValueError("v_stribeck must be positive")
     return params
+
+
+def _m5_forward(net, features):
+    """Evaluate seven independent MLPs on (..., joint, feature) inputs."""
+    hidden = np.einsum("joi,...ji->...jo", net["w1"], features) + net["b1"]
+    np.tanh(hidden, out=hidden)
+    x = np.einsum("joi,...ji->...jo", net["w2"], hidden) + net["b2"]
+    return np.log1p(np.exp(-np.abs(x))) + np.maximum(x, 0.0)
 
 
 def _has_active_constraint(data: mj.MjData) -> bool:
@@ -272,6 +289,7 @@ class ActuatorPlant:
         self._last_cmd = history[-1] if delay else np.zeros(7)
         self._last_tau = None
         self._ddq = np.zeros(7)
+        self._last_motion_dir = np.zeros(7)
         self.last_friction = np.zeros(7)
         mj.mj_forward(self.model, self.data)
         self._check_state(self.data)
@@ -311,8 +329,28 @@ class ActuatorPlant:
     def tau_J_d(self) -> np.ndarray:
         return self._last_cmd.copy()
 
-    def _friction_bounds(self, v):
+    def _friction_bounds(self, q, v, bias_forces, *, last_dir=None):
         p = self._params
+        if self.config.friction_model == "M5":
+            speed = np.abs(v)
+            if last_dir is None:
+                last_dir = np.where(speed > M5_DIRECTION_THRESHOLD, np.sign(v), 0.0)
+            angle = q / 2.0
+            cg = bias_forces / p["cg_scale"]
+            static = _m5_forward(p["static"], np.column_stack((angle, last_dir, cg)))
+            # Batch both sliding directions, independent of the current velocity sign.
+            features = np.empty((2, 7, 4))
+            features[:, :, 0] = angle
+            features[0, :, 1] = -1.0
+            features[1, :, 1] = 1.0
+            features[:, :, 2] = cg
+            features[:, :, 3] = speed
+            dynamic = _m5_forward(p["dynamic"], features)[..., 0]
+            blend = np.exp(-((v / p["v_transition"]) ** 2))
+            bounds = blend * static.T + (1.0 - blend) * dynamic
+            # Preserve a strictly positive box width even if Softplus underflows.
+            neg, pos = np.maximum(bounds, np.finfo(np.float64).smallest_subnormal)
+            return -neg, pos
         if self.config.friction_model == "M3":
             shift = np.where(v < 0, p["viscous_neg"], p["viscous_pos"]) * v
             return shift - p["coulomb_neg"], shift + p["coulomb_pos"]
@@ -339,7 +377,8 @@ class ActuatorPlant:
         if self._native:
             return self._native_friction_step(data, v, u, g, mass, net)
         w = net + mass @ v / self.config.dt
-        return solve_friction_box_qp(mass, w, *self._friction_bounds(v))
+        bounds = self._friction_bounds(data.qpos, v, data.qfrc_bias)
+        return solve_friction_box_qp(mass, w, *bounds)
 
     def _native_friction_step(self, data, v, u_eff, g_cfg, mass, net):
         data.ctrl[:] = u_eff
@@ -360,7 +399,11 @@ class ActuatorPlant:
             data.ctrl[:] = u_eff
             data.qfrc_applied[:] = g_cfg - self._bias
             w = net + mass @ v / h
-            lower, upper = self._friction_bounds(v)
+            if self.config.friction_model == "M5":
+                np.sign(v, out=self._last_motion_dir, where=np.abs(v) > M5_DIRECTION_THRESHOLD)
+            lower, upper = self._friction_bounds(
+                data.qpos, v, bias_forces, last_dir=self._last_motion_dir
+            )
             self.last_friction = solve_friction_box_qp(mass, w, lower, upper)
             data.qvel[:] = h * np.linalg.solve(mass, w - self.last_friction)
             data.qpos[:] += h * data.qvel

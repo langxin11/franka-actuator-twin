@@ -146,7 +146,7 @@ def run_offline_calibration(
     session_dir: str | Path,
     output_dir: str | Path,
     *,
-    models: Sequence[FrictionModelName] = ("M0", "M1", "M2", "M3", "M4"),
+    models: Sequence[FrictionModelName] = ("M0", "M1", "M2", "M3", "M4", "M5"),
     no_neural: bool = True,
     full_inertia: bool = False,
     generate_plots: bool = True,
@@ -384,8 +384,8 @@ def run_offline_calibration(
     for name, fit_res in fitted.items():
         fit_res.save(friction_dir / f"{name}.json")
 
-    # 5. Evaluate M0..M4 on val_select (model selection) and independent test_final
-    plant_models = [name for name in selected_models if name != "M5"]
+    # 5. Evaluate all fitted models on val_select and independent test_final.
+    plant_models = list(selected_models)
     model_configs = {
         name: PlantConfig(
             robot_model=robot_model,  # type: ignore[arg-type]
@@ -519,7 +519,7 @@ def run_offline_calibration(
         "armature": winner_fit.armature.tolist(),
         "armature_source": armature_source,
         "friction_model": winner_name,
-        "friction_params": winner_fit.to_plant_friction_params(),
+        "friction_params": model_configs[winner_name].friction_params,
         "franky_friction_approx": franky_approx,
         "warnings": pipeline_warnings,
     }

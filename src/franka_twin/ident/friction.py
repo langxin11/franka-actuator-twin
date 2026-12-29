@@ -31,11 +31,13 @@ FRICTION_MODELS: dict[FrictionModelName, str] = {
     "M2": "MuJoCo native Coulomb + polynomial damping (dof_damping and dof_dampingpoly)",
     "M3": "Asymmetric directional Coulomb + viscous friction",
     "M4": "Symmetric Stribeck friction with velocity weakening",
-    "M5": "PyTorch dynamic and static friction networks (requires [neural] extra)",
+    "M5": "Dynamic and static friction networks (training requires [neural] extra)",
 }
 
 _H = 0.001
 _SCALE = np.array([5, 30, 10, 16, 3, 3, 1])
+M5_PLANT_KEYS = ("feature_version", "cg_scale", "v_transition", "dynamic", "static")
+M5_DIRECTION_THRESHOLD = 0.002
 
 
 def run_data_fingerprint(run: RunData) -> str:
@@ -333,7 +335,7 @@ def _rest_samples(blocks, armature, bias, slope, center):
             last = np.zeros(len(speed))
             for k, s in enumerate(speed):
                 rest[k] = abs(s) <= enter or (k > 0 and rest[k - 1] and abs(s) < leave)
-                last[k] = np.sign(s) if abs(s) > 0.002 else last[k - 1]
+                last[k] = np.sign(s) if abs(s) > M5_DIRECTION_THRESHOLD else last[k - 1]
 
             for a, b in _intervals(rest):
                 # A hold needs 11 resting states. For release, exclude the first
@@ -588,6 +590,56 @@ def _networks(torch):
     )
 
 
+def validate_m5_params(params: dict | None) -> dict:
+    """Validate an M5 replay bundle and return independent float64 arrays."""
+
+    def array(value, name, shape):
+        try:
+            data = np.asarray(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid M5 {name}") from exc
+        if data.shape != shape or data.dtype.kind not in "iuf":
+            raise ValueError(f"M5 {name} must be numeric with shape {shape}")
+        data = data.astype(np.float64)
+        if not np.isfinite(data).all():
+            raise ValueError(f"M5 {name} must be finite")
+        return data
+
+    if not isinstance(params, dict) or params.keys() != set(M5_PLANT_KEYS):
+        raise ValueError(f"Invalid M5 friction_params: expected exactly {M5_PLANT_KEYS}")
+    version = params["feature_version"]
+    if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version != 1:
+        raise ValueError("M5 feature_version must be 1")
+    scale = array(params["cg_scale"], "cg_scale", (7,))
+    transition = float(array(params["v_transition"], "v_transition", ()))
+    if np.any(scale <= 0) or transition <= 0:
+        raise ValueError("M5 cg_scale and v_transition must be positive")
+    result = dict(feature_version=1, cg_scale=scale, v_transition=transition)
+    for name, inputs, outputs in (("dynamic", 4, 1), ("static", 3, 2)):
+        net = params[name]
+        shapes = {
+            "w1": (7, 12, inputs),
+            "b1": (7, 12),
+            "w2": (7, outputs, 12),
+            "b2": (7, outputs),
+        }
+        if not isinstance(net, dict) or net.keys() != shapes.keys():
+            raise ValueError(f"Invalid M5 {name} keys: expected {tuple(shapes)}")
+        result[name] = {
+            key: array(net[key], f"{name}.{key}", shape) for key, shape in shapes.items()
+        }
+    return result
+
+
+def _export_m5_network(axes):
+    def stack(layer, attr):
+        return np.stack([getattr(axis[layer], attr).detach().cpu().numpy() for axis in axes])
+
+    return dict(
+        w1=stack(0, "weight"), b1=stack(0, "bias"), w2=stack(2, "weight"), b2=stack(2, "bias")
+    )
+
+
 def _json_path(path):
     path = Path(path)
     return path if path.suffix == ".json" else path / "friction.json"
@@ -610,7 +662,19 @@ class FrictionFitResult:
 
     def to_plant_friction_params(self) -> dict:
         if self.model_name == "M5":
-            raise ValueError("ActuatorPlant currently supports only M0–M4")
+            if isinstance(self.params, dict):
+                return validate_m5_params(self.params)
+            if not isinstance(self.params, _torch().nn.ModuleDict):
+                raise ValueError("Expected an M5 ModuleDict or replay parameters")
+            return validate_m5_params(
+                {
+                    "feature_version": 1,
+                    "cg_scale": _SCALE,
+                    "v_transition": 0.005,
+                    "dynamic": _export_m5_network(self.params["dynamic"]),
+                    "static": _export_m5_network(self.params["static"]),
+                }
+            )
         return {key: value.copy() for key, value in self.params.items()}
 
     def save(self, path) -> None:

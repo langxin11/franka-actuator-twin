@@ -77,8 +77,6 @@ def evaluate_run_against_params(
     params = json.loads(Path(params_path).read_text(encoding="utf-8"))
     if not isinstance(params, dict):
         raise ValueError("Expected a calibrated_params.json object")
-    if params.get("friction_model") == "M5":
-        raise ValueError("ActuatorPlant cannot replay M5. Use a calibration with M0–M4.")
     calibrated = plant_config_from_params(params)
     robot = calibrated.robot_model
     if run.meta.get("robot_model", robot) != robot:
@@ -280,11 +278,9 @@ def render_calibration_report_md(cal_report: dict[str, Any]) -> str:
 
     lines.extend(["", "## Model comparison", "", _SCORE_NOTE])
     for split in ("val_select", "test_final"):
-        scores = dict(r.get(split, {}))
-        if "M5" in r.get("friction_train_rmse_nm", {}) and "M5" not in scores:
-            scores["M5"] = {}
+        scores = r.get(split, {})
         lines.extend(["", f"### {split}", "", *_score_table(scores, grouped=False)])
     if "M5" in r.get("friction_train_rmse_nm", {}) and "M5" not in r.get("test_final", {}):
-        lines.extend(["", "M5 was fitted for training only. ActuatorPlant cannot replay it."])
+        lines.extend(["", "M5 was fitted, but this report has no `test_final` scores for M5."])
     lines.extend(_footer(warnings, r.get("figures", [])))
     return "\n".join(lines) + "\n"

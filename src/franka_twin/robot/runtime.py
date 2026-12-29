@@ -94,9 +94,10 @@ class CalibratedParameters:
         data = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_constant)
         if not isinstance(data, dict) or not isinstance(data.get("payload"), dict):
             raise ValueError("Expected a calibration bundle with an explicit payload")
-        # The offline pipeline also records replay filtering and inertia provenance.
+        # Discard offline diagnostics and replay-only metadata.
         data.pop("command_lpf_cutoff_hz", None)
         data.pop("armature_source", None)
+        data.pop("warnings", None)
         payload = data.pop("payload")
         payload.pop("inertia_source", None)
         try:
