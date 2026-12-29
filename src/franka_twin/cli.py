@@ -270,7 +270,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_he.add_argument("action", choices=["capture", "solve", "auto"], help="Hand-eye sub-action.")
     p_he.add_argument("--session", required=True, help="Hand-eye session directory.")
     p_he.add_argument("--model", default="panda", choices=["panda", "fr3"])
-    p_he.add_argument("--output", default=None, help="Optional output JSON directory.")
+    p_he.add_argument("--output", default=None, help="Optional output JSON and report directory.")
+    solve = p_he.add_argument_group("handeye solve")
+    solve.add_argument(
+        "--holdout-fraction",
+        type=float,
+        default=0.0,
+        help="Reserve a fraction below 0.8 for board localization and scoring (default 0).",
+    )
+    solve.add_argument(
+        "--holdout-seed", type=int, default=0, help="Random seed for the holdout split (default 0)."
+    )
+    solve.add_argument(
+        "--localization-frames",
+        metavar="CSV",
+        help="Integer frame IDs for board localization, paired with --scoring-frames.",
+    )
+    solve.add_argument(
+        "--scoring-frames",
+        metavar="CSV",
+        help="Integer frame IDs for held-out scoring, paired with --localization-frames.",
+    )
+    solve.add_argument(
+        "--no-fit-offsets", action="store_true", help="Fit extrinsics with fixed joint offsets."
+    )
     p_he.add_argument(
         "--profile",
         default="configs/dm4310_d435i.yaml",
@@ -1025,10 +1048,140 @@ def _cmd_preview(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _handeye_frame_ids(csv: str, frame_ids: set[int | str]) -> list[int | str]:
+    """Resolve integer selectors against stored IDs, including numbered live captures."""
+    try:
+        numbers = sorted(int(item) for item in csv.split(","))
+    except ValueError as exc:
+        raise ValueError("Expected comma-separated integer frame IDs") from exc
+    ids = []
+    for number in numbers:
+        matches = [fid for fid in (number, str(number), f"frame_{number:03d}") if fid in frame_ids]
+        if len(matches) != 1:
+            raise ValueError(f"Unknown or ambiguous frame ID {number}")
+        ids.append(matches[0])
+    return ids
+
+
+def _solve_handeye(
+    session: str,
+    model: Literal["panda", "fr3"],
+    output: str | None,
+    *,
+    holdout_fraction: float,
+    holdout_seed: int,
+    localization_frames: str | None,
+    scoring_frames: str | None,
+    fit_joint_offsets: bool,
+) -> None:
+    import json
+
+    from franka_twin.handeye import load_handeye_session, solve_handeye_ba
+    from franka_twin.handeye.solve import render_handeye_report_md, split_handeye_holdout
+    from franka_twin.sim import RigidBodyModel
+
+    if (localization_frames is None) != (scoring_frames is None):
+        raise ValueError("Provide --localization-frames and --scoring-frames together")
+    if not 0 <= holdout_fraction < 0.8:
+        raise ValueError("--holdout-fraction must be in [0, 0.8)")
+    if holdout_fraction and localization_frames is not None:
+        raise ValueError("Cannot combine --holdout-fraction with explicit holdout frames")
+
+    sess = load_handeye_session(session)
+    frame_ids = [f.frame_id for f in sess.frames]
+    if len(set(map(str, frame_ids))) != len(frame_ids):
+        raise ValueError("Frame IDs must remain unique as JSON keys")
+
+    loc_ids, score_ids = [], []
+    if holdout_fraction:
+        loc_ids, score_ids = split_handeye_holdout(sess, holdout_fraction, seed=holdout_seed)
+    elif localization_frames is not None and scoring_frames is not None:
+        available = set(frame_ids)
+        loc_ids = _handeye_frame_ids(localization_frames, available)
+        score_ids = _handeye_frame_ids(scoring_frames, available)
+    held = set(loc_ids) | set(score_ids)
+    train_ids = [fid for fid in frame_ids if fid not in held]
+    rb = RigidBodyModel(model)
+    res = solve_handeye_ba(
+        [sess],
+        rb,
+        fit_joint_offsets=fit_joint_offsets,
+        localization_frame_ids=loc_ids,
+        scoring_frame_ids=score_ids,
+    )
+    payload = {
+        "session_id": sess.session_id,
+        "X_flange_to_cam": res.X_flange_to_cam.tolist(),
+        "train_reprojection_rms_px": res.train_reprojection_rms_px,
+        "heldout_reprojection_rms_px": res.heldout_reprojection_rms_px,
+        "board_translation_disp_mm": float(res.board_translation_disp_mm),
+        "board_rotation_disp_deg": float(res.board_rotation_disp_deg),
+        "joint_offset": res.joint_offset.to_json_dict(),
+        "fit_joint_offsets": fit_joint_offsets,
+        "holdout_split": {
+            "train_frame_ids": train_ids,
+            "localization_frame_ids": loc_ids,
+            "scoring_frame_ids": score_ids,
+        },
+        "observability": res.observability.to_json_dict(),
+        "per_frame_rms_px": {str(fid): float(rms) for (_, fid), rms in res.frame_rms_px.items()},
+        "warnings": res.warnings,
+    }
+    encoded = json.dumps(payload, indent=2, allow_nan=False)
+    report = render_handeye_report_md(payload)
+    out_dir = Path(output) if output else Path(session) / "solve_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result_path, report_path = out_dir / "handeye_result.json", out_dir / "report.md"
+    result_path.write_text(encoded + "\n", encoding="utf-8")
+    report_path.write_text(report, encoding="utf-8")
+
+    _show_handeye_result(payload, result_path, report_path)
+
+
+def _show_handeye_result(payload: dict, result_path: Path, report_path: Path) -> None:
+    split = payload["holdout_split"]
+    counts = " / ".join(
+        str(len(split[f"{key}_frame_ids"])) for key in ("train", "localization", "scoring")
+    )
+    test = payload["heldout_reprojection_rms_px"]
+    print_kv_panel(
+        "Hand-eye BA complete",
+        [
+            ("Session", payload["session_id"]),
+            ("Output", str(result_path)),
+            ("Train / locate / score", counts),
+            ("Joint offsets", "Fitted" if payload["fit_joint_offsets"] else "Fixed"),
+            ("Observability rank", f"{payload['observability']['rank']} / 7"),
+            ("Training RMS", f"{payload['train_reprojection_rms_px']:.4f} px"),
+            ("Held-out RMS", "—" if test is None else f"{test:.4f} px"),
+            *(("Warning", warning) for warning in payload["warnings"]),
+        ],
+    )
+    offset = payload["joint_offset"]
+    rows = []
+    for j, (ok, dq, std) in enumerate(
+        zip(offset["observable_mask"], offset["delta_q_rad"], offset["std_rad"], strict=True), 1
+    ):
+        uncertainty = "—" if std is None else f"{1000 * std:.3f}"
+        rows.append([f"J{j}", "Yes" if ok else "No", f"{1000 * dq:.3f}", uncertainty])
+    print_status_table(
+        "Joint offsets",
+        ["Joint", "Observable", "Offset (mrad)", "Std (mrad)"],
+        rows,
+        right_align=(2, 3),
+    )
+    print_next_steps(
+        [
+            ("Read report", f"cat {quote(str(report_path))}"),
+            ("Inspect results", f"python -m json.tool {quote(str(result_path))}"),
+        ]
+    )
+
+
 def _cmd_handeye(
     action: str,
     session: str,
-    model: str,
+    model: Literal["panda", "fr3"],
     output: str | None,
     *,
     profile_path: str = "configs/dm4310_d435i.yaml",
@@ -1041,57 +1194,37 @@ def _cmd_handeye(
     width: int | None = None,
     height: int | None = None,
     save_images: bool = True,
+    holdout_fraction: float = 0.0,
+    holdout_seed: int = 0,
+    localization_frames: str | None = None,
+    scoring_frames: str | None = None,
+    no_fit_offsets: bool = False,
 ) -> int:
-    import json
+    if action == "solve":
+        try:
+            _solve_handeye(
+                session,
+                model,
+                output,
+                holdout_fraction=holdout_fraction,
+                holdout_seed=holdout_seed,
+                localization_frames=localization_frames,
+                scoring_frames=scoring_frames,
+                fit_joint_offsets=not no_fit_offsets,
+            )
+        except (ValueError, OSError) as exc:
+            logger.error("Hand-eye solve failed: %s", exc)
+            return 2
+        return 0
 
     from franka_twin.core import load_profile
     from franka_twin.handeye import (
         RealSenseCameraBackend,
         board_spec_from_profile,
-        load_handeye_session,
         run_automated_handeye_capture,
         run_interactive_handeye_capture,
-        solve_handeye_ba,
     )
     from franka_twin.robot import FrankaClient, assert_loopback_host
-    from franka_twin.sim import RigidBodyModel
-
-    if action == "solve":
-        sess = load_handeye_session(session)
-        rb = RigidBodyModel(model)  # type: ignore[arg-type]
-        res = solve_handeye_ba([sess], rb)
-        out_dir = Path(output) if output else Path(session) / "solve_out"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "X_flange_to_cam": res.X_flange_to_cam.tolist(),
-            "train_reprojection_rms_px": float(res.train_reprojection_rms_px),
-            "heldout_reprojection_rms_px": (
-                float(res.heldout_reprojection_rms_px)
-                if res.heldout_reprojection_rms_px is not None
-                else None
-            ),
-            "board_translation_disp_mm": float(res.board_translation_disp_mm),
-            "board_rotation_disp_deg": float(res.board_rotation_disp_deg),
-            "joint_offset": res.joint_offset.to_json_dict(),
-        }
-        (out_dir / "handeye_result.json").write_text(
-            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-        )
-        _show_report(
-            "Hand-eye BA complete",
-            [
-                ("Output", str(out_dir / "handeye_result.json")),
-                ("Training RMS", f"{res.train_reprojection_rms_px:.4f} px"),
-                (
-                    "Held-out RMS",
-                    "—"
-                    if res.heldout_reprojection_rms_px is None
-                    else f"{res.heldout_reprojection_rms_px:.4f} px",
-                ),
-            ],
-            out_dir / "handeye_result.json",
-        )
-        return 0
 
     profile = load_profile(profile_path)
     target_host = (
@@ -1371,6 +1504,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             width=args.width,
             height=args.height,
             save_images=not args.no_save_images,
+            holdout_fraction=args.holdout_fraction,
+            holdout_seed=args.holdout_seed,
+            localization_frames=args.localization_frames,
+            scoring_frames=args.scoring_frames,
+            no_fit_offsets=args.no_fit_offsets,
         )
     if args.command == "sim2sim":
         return _cmd_sim2sim(

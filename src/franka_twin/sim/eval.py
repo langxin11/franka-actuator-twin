@@ -74,6 +74,8 @@ class L2Result:
     window_mae_deg: dict | None
     full_valid_duration_s: float
     full_failure_reason: str | None
+    contiguous_block_count: int = 0
+    eligible_block_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -162,8 +164,8 @@ class _Replay:
         for key in ("q", "dq", "tau_cmd"):
             for k in np.flatnonzero(~np.isfinite(self.a[key]).all(axis=1)):
                 self.failures[k] = f"Non-finite recorded {key}"
-        if self.longest:
-            for k in range(self.longest.start, self.longest.end):
+        for block in self.blocks:
+            for k in range(block.start, block.end):
                 if k not in self.failures:
                     _, pairs = plant.true_rb.check_self_collision(self.q[k])
                     if any(dist < -1e-4 for _, _, dist in pairs):
@@ -176,7 +178,7 @@ class _Replay:
         out[1:] = _filter_commands(commands, self.plant.filter_alpha)
         return out
 
-    def reset(self, start, filtered):
+    def reset(self, start, filtered, block=None):
         if start in self.failures:
             raise RuntimeError(self.failures[start])
         i = start - self.delay
@@ -184,7 +186,7 @@ class _Replay:
             self.q[start],
             self.v[start],
             command_history=self.u[i:start],
-            filter_state=filtered[i - self.longest.history_start],
+            filter_state=filtered[i - (block or self.longest).history_start],
         )
         if self.plant.failure_reason:
             raise RuntimeError(self.plant.failure_reason)
@@ -254,12 +256,12 @@ def evaluate_l1_torque(
     return _l1_summary(run, windows, window_steps, stride_steps)
 
 
-def _open_loop(replay, start, end, filtered):
+def _open_loop(replay, start, end, filtered, block=None):
     """Compare k+1 after applying u[k]. Return the valid prefix and first failure."""
     errors = []
     k = start
     try:
-        replay.reset(start, filtered)
+        replay.reset(start, filtered, block)
         for k in range(start, end - 1):
             replay.advance(k, replay.u[k])
             errors.append(np.abs(np.rad2deg(replay.plant.data.qpos - replay.q[k + 1])))
@@ -271,7 +273,7 @@ def _open_loop(replay, start, end, filtered):
 def _l2(replay, horizons_ms, stride):
     _positive_int(stride, "window_stride")
     horizons_ms = tuple(dict.fromkeys(horizons_ms))
-    block, h = replay.longest, replay.dt
+    h = replay.dt
     steps = {}
     for ms in (*horizons_ms, 1000):
         _positive_int(ms, "horizon in ms")
@@ -280,15 +282,21 @@ def _l2(replay, horizons_ms, stride):
             raise ValueError("Horizons must be whole ticks within one second")
         steps[ms] = round(count)
     width = steps[1000]
-    starts = range(block.start, block.end - width, stride) if block else ()
+    total_starts = eligible_blocks = 0
     endpoints = {ms: [] for ms in horizons_ms}
     failures = {ms: [] for ms in horizons_ms}
     full_windows = []
     duration, reason = 0.0, "No usable continuous segment"
-    if block:
+    for block in replay.blocks:
+        starts = range(block.start, block.end - width, stride)
+        if not starts and block is not replay.longest:
+            continue
         filtered = replay.filtered(block)
+        if starts:
+            eligible_blocks += 1
+            total_starts += len(starts)
         for start in starts:
-            errors, failure = _open_loop(replay, start, start + width + 1, filtered)
+            errors, failure = _open_loop(replay, start, start + width + 1, filtered, block)
             if len(errors) == width:
                 full_windows.append(np.mean(errors, axis=0))
             for ms in horizons_ms:
@@ -296,24 +304,34 @@ def _l2(replay, horizons_ms, stride):
                     endpoints[ms].append(errors[steps[ms] - 1])
                 else:
                     failures[ms].append(failure)
-        errors, reason = _open_loop(replay, block.start, block.end, filtered)
-        duration = len(errors) * h
+        # The uninterrupted rollout shares L3's segment, even for a sub-second run.
+        if block is replay.longest:
+            errors, reason = _open_loop(replay, block.start, block.end, filtered, block)
+            duration = len(errors) * h
 
     horizons = {}
     for ms, values in endpoints.items():
         mae = None
-        if values and len(values) == len(starts):
+        if values and len(values) == total_starts:
             mae = grouped_joint_summary(np.mean(values, axis=0), rms=False)
         horizons[ms] = dict(
             completed=len(values),
-            total=len(starts),
+            total=total_starts,
             endpoint_mae_deg=mae,
             failure_reasons=failures[ms],
         )
     window_mae = None
-    if full_windows and len(full_windows) == len(starts):
+    if full_windows and len(full_windows) == total_starts:
         window_mae = grouped_joint_summary(np.mean(full_windows, axis=0), rms=False)
-    return L2Result(block, horizons, window_mae, duration, reason)
+    return L2Result(
+        replay.longest,
+        horizons,
+        window_mae,
+        duration,
+        reason,
+        contiguous_block_count=len(replay.blocks),
+        eligible_block_count=eligible_blocks,
+    )
 
 
 def evaluate_l2_open_loop(

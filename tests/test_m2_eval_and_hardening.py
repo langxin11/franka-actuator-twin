@@ -296,6 +296,7 @@ def test_truth_and_wrong_model_all_levels(synthetic):
     assert max(good["l1"].rmse_nm["per_joint"]) < 1e-11
     assert bad["l1"].rmse_nm["all_7"] > 0.1
     l2 = good["l2"]
+    assert l2.contiguous_block_count == l2.eligible_block_count == 1
     for ms in (100, 500, 1000):
         result = l2.horizons[ms]
         assert result["completed"] == result["total"] == 2
@@ -313,6 +314,46 @@ def test_truth_and_wrong_model_all_levels(synthetic):
     assert max(l3.flange_rmse_mm, l3.tcp_rmse_mm, l3.rotation_rms_deg, l3.rotation_peak_deg) < 1e-10
     assert bad["l3"].q_rmse_deg["all_7"] > 0.05
     assert bad["l3"].tcp_rmse_mm > 0.1
+
+
+@pytest.mark.parametrize("lengths, eligible", [((1300, 1400, 1200), 3), ((1003, 1400, 900), 1)])
+def test_l2_independent_blocks(synthetic, lengths, eligible):
+    run, cfg, _ = synthetic
+    # Each prefix starts with a fresh delay queue and low-pass filter.
+    arrays = {
+        key: np.concatenate([values[:n] for n in lengths]) for key, values in run.arrays.items()
+    }
+    cuts = np.cumsum(lengths[:-1])
+    arrays["dt"][cuts] = 0.003
+    ticks = np.cumsum(np.rint(arrays["dt"] * 1000).astype(int)) - 1
+    arrays.update(t_robot_ms=ticks, t_abs=ticks / 1000, t_rel=ticks / 1000)
+    # The last command before each gap has no recorded successor. Even a huge
+    # impulse there must never enter the next block's filter state.
+    arrays["tau_cmd"][cuts - 1] = 1e9
+    split = replace(run, arrays=arrays)
+    result = evaluate_l2_open_loop(split, cfg)
+    assert result.contiguous_block_count == 3
+    assert result.eligible_block_count == eligible
+    assert result.segment.start == cuts[0] + cfg.delay_steps
+    assert result.segment.end == cuts[1]
+    assert result.full_valid_duration_s == pytest.approx(1.396)
+    assert result.full_failure_reason is None
+    for score in result.horizons.values():
+        assert score["completed"] == score["total"] == eligible
+        assert max(score["endpoint_mae_deg"]["per_joint"]) < 1e-10
+    assert max(result.window_mae_deg["per_joint"]) < 1e-10
+
+    if eligible == 3:
+        # Recorded contact outside the longest block invalidates only later horizons.
+        arrays["q"][cuts[1] + 200] = [0.66, 1.72, 0.255, -2.4, -2.64, 3.69, -2.52]
+        failed = evaluate_l2_open_loop(split, cfg)
+        assert failed.full_failure_reason is None
+        assert failed.horizons[100]["completed"] == 3
+        assert failed.horizons[100]["endpoint_mae_deg"] is not None
+        late = failed.horizons[1000]
+        assert late["completed"] == 2 and late["total"] == 3
+        assert "contact" in late["failure_reasons"][0]
+        assert late["endpoint_mae_deg"] is None and failed.window_mae_deg is None
 
 
 def test_no_cross_gap_windows_or_history(synthetic):

@@ -11,6 +11,7 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation
 
+from franka_twin.cli import main
 from franka_twin.core import load_profile
 from franka_twin.handeye import (
     BoardSpec,
@@ -33,6 +34,7 @@ from franka_twin.handeye import (
     solve_pnp_board,
     validate_handeye_session,
 )
+from franka_twin.handeye.solve import render_handeye_report_md, split_handeye_holdout
 from franka_twin.ident.joint_offset import (
     JointOffsetEstimate,
     compare_joint_offset_modes,
@@ -187,6 +189,132 @@ def test_uncertainty_gate_and_fixed_offsets(rb, poses):
     assert_allclose(gated.train_reprojection_rms_px, fixed.train_reprojection_rms_px, atol=1e-7)
     with pytest.raises(ValueError, match="Duplicate session"):
         solve_handeye_ba(views * 2, rb, X_init=x)
+
+
+@pytest.fixture
+def numbered_session(rb, poses):
+    s = session(rb, *poses)
+    return replace(s, frames=[replace(f, frame_id=i + 10) for i, f in enumerate(s.frames)])
+
+
+def test_split_handeye_holdout(numbered_session):
+    s = numbered_session
+    for fraction, count in [(0.01, 2), (0.25, 4), (0.34, 5)]:
+        loc, score = split_handeye_holdout(s, fraction, seed=42)
+        assert (loc, score) == split_handeye_holdout(s, fraction, seed=42)
+        assert loc == sorted(loc) and score == sorted(score)
+        assert loc and score and abs(len(loc) - len(score)) <= 1
+        assert set(loc).isdisjoint(score)
+        assert len(set(loc + score)) == count
+        assert set(loc + score) <= {f.frame_id for f in s.frames}
+    assert split_handeye_holdout(s, 0.25) != split_handeye_holdout(s, 0.25, seed=42)
+    for fraction in (-0.1, 0, 0.8, 1, np.nan):
+        with pytest.raises(ValueError, match="holdout_fraction"):
+            split_handeye_holdout(s, fraction)
+    with pytest.raises(ValueError, match="six"):
+        split_handeye_holdout(replace(s, frames=s.frames[:7]), 0.1)
+    with pytest.raises(ValueError, match="six"):
+        split_handeye_holdout(s, 0.7)
+
+
+def test_handeye_solve_cli_holdout(tmp_path, numbered_session, capsys):
+    s = numbered_session
+    loc, score = split_handeye_holdout(s, 0.25, seed=7)
+    # Only the scoring pixels are perturbed. Localization cannot absorb the shift.
+    frames = [
+        replace(f, image_points_px=f.image_points_px + [3, 4]) if f.frame_id in score else f
+        for f in s.frames
+    ]
+    save_handeye_session(tmp_path, replace(s, frames=frames))
+    args = ["handeye", "solve", "--session", str(tmp_path)]
+    assert main([*args, "--holdout-fraction", "0.25", "--holdout-seed", "7"]) == 0
+    stdout = capsys.readouterr().out
+    for label in ("Hand-eye BA complete", "Held-out RMS", "Joint offsets", "Next steps"):
+        assert label in stdout
+    out = tmp_path / "solve_out"
+    data = json.loads((out / "handeye_result.json").read_text())
+    json.dumps(data, allow_nan=False)
+    assert data["session_id"] == s.session_id
+    assert data["fit_joint_offsets"] is True
+    assert data["holdout_split"] == {
+        "train_frame_ids": sorted(set(range(10, 25)) - set(loc + score)),
+        "localization_frame_ids": loc,
+        "scoring_frame_ids": score,
+    }
+    obs = data["observability"]
+    assert obs["rank"] == 5 and len(obs["singular_values_px_per_rad"]) == 7
+    assert obs["condition_number"] >= 1
+    assert data["train_reprojection_rms_px"] < 1e-8
+    assert data["heldout_reprojection_rms_px"] == pytest.approx(5)
+    assert_allclose(data["joint_offset"]["delta_q_rad"], D, atol=1e-8)
+    assert len(data["per_frame_rms_px"]) == len(frames)
+    for fid, rms in data["per_frame_rms_px"].items():
+        assert rms == pytest.approx(5 if int(fid) in score else 0, abs=1e-8)
+    report = (out / "report.md").read_text()
+    assert report == render_handeye_report_md(data)
+    for label in ("px/rad", "RPY", "mm", "Held-out", "Scoring | **5**", "J1", "J7", "mrad"):
+        assert label in report
+    assert "nan" not in report.lower() and "inf" not in report.lower()
+    assert not data["warnings"]
+    data["warnings"] = ["Correction withheld"]
+    assert "Correction withheld" in render_handeye_report_md(data)
+
+
+def test_handeye_solve_cli_explicit_and_default(tmp_path, numbered_session):
+    s = numbered_session
+    frames = [replace(f, frame_id=f"frame_{f.frame_id:03d}") for f in s.frames]
+    save_handeye_session(tmp_path, replace(s, frames=frames))
+    out = tmp_path / "results"
+    args = ["handeye", "solve", "--session", str(tmp_path), "--output", str(out)]
+    assert main(args) == 0
+    data = json.loads((out / "handeye_result.json").read_text())
+    assert data["fit_joint_offsets"] is True and data["heldout_reprojection_rms_px"] is None
+    assert data["holdout_split"]["train_frame_ids"] == [f.frame_id for f in frames]
+    assert (
+        main(
+            [
+                *args,
+                "--localization-frames",
+                "10, 11",
+                "--scoring-frames",
+                "12,13",
+                "--no-fit-offsets",
+            ]
+        )
+        == 0
+    )
+    data = json.loads((out / "handeye_result.json").read_text())
+    json.dumps(data, allow_nan=False)
+    split = data["holdout_split"]
+    assert split["localization_frame_ids"] == ["frame_010", "frame_011"]
+    assert split["scoring_frame_ids"] == ["frame_012", "frame_013"]
+    assert data["fit_joint_offsets"] is False
+    assert data["heldout_reprojection_rms_px"] > 0
+    assert data["joint_offset"]["std_rad"] == [None] * 7
+    assert_allclose(data["joint_offset"]["delta_q_rad"], 0)
+    report = (out / "report.md").read_text().lower()
+    assert "nan" not in report and "inf" not in report
+
+
+def test_handeye_solve_cli_rejects_invalid_splits(tmp_path, numbered_session, capsys):
+    save_handeye_session(tmp_path, numbered_session)
+    args = ["handeye", "solve", "--session", str(tmp_path)]
+    for flags in (
+        "--localization-frames 10",
+        "--scoring-frames 11",
+        "--holdout-fraction 0.25 --localization-frames 10 --scoring-frames 11",
+        "--holdout-fraction -0.1",
+        "--holdout-fraction 0.8",
+        "--holdout-fraction nan",
+        "--holdout-fraction 0.7",
+        "--localization-frames 10 --scoring-frames 10",
+        "--localization-frames 10,10 --scoring-frames 11",
+        "--localization-frames 10 --scoring-frames 99",
+        "--localization-frames 10 --scoring-frames bad",
+    ):
+        assert main([*args, *flags.split()]) == 2
+        assert "Hand-eye solve failed" in capsys.readouterr().err
+    assert not (tmp_path / "solve_out").exists()
 
 
 def test_session_roundtrip_and_rejection(tmp_path, rb, poses):

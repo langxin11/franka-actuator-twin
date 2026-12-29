@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -317,6 +317,17 @@ class VisualObservabilityResult:
     eps_trans: float
     rel_tol: float
 
+    def to_json_dict(self) -> dict[str, Any]:
+        """Condition the observable subspace, excluding the joint gauge directions."""
+        s = self.singular_values.tolist()
+        smallest = s[self.rank - 1] if self.rank else 0
+        condition = s[0] / smallest if smallest > 0 else np.inf
+        return {
+            "rank": int(self.rank),
+            "singular_values_px_per_rad": [v if np.isfinite(v) else None for v in s],
+            "condition_number": condition if np.isfinite(condition) else None,
+        }
+
 
 @dataclass(frozen=True)
 class HandEyeBAResult:
@@ -449,6 +460,31 @@ def compute_visual_joint_offset_observability(
     return _visual_rank(views, _check_pose(X_init), ys, rb_bare, eps_rot, eps_trans, rel_tol)
 
 
+def split_handeye_holdout(
+    session: HandEyeSession, holdout_fraction: float, *, seed: int = 0
+) -> tuple[list[int | str], list[int | str]]:
+    """Reserve independent board-localization and scoring views, preserving capture IDs."""
+    if not 0.0 < holdout_fraction < 0.8:
+        raise ValueError("Require 0 < holdout_fraction < 0.8")
+    n = len(session.frames)
+    n_hold = max(2, int(round(n * holdout_fraction)))
+    if n - n_hold < 6:
+        raise ValueError("Holdout must leave at least six training views")
+    if len({f.frame_id for f in session.frames}) != n:
+        raise ValueError("Holdout requires unique frame IDs")
+    indices = np.random.default_rng(seed).permutation(n)[:n_hold]
+    mid = n_hold // 2
+
+    def ids(group):
+        # A session may contain both integer IDs and named captures.
+        return sorted(
+            (session.frames[i].frame_id for i in group),
+            key=lambda fid: (isinstance(fid, str), fid),
+        )
+
+    return ids(indices[:mid]), ids(indices[mid:])
+
+
 def _split_views(sessions, localization, scoring):
     all_frames = {}
     for session in sessions:
@@ -532,6 +568,8 @@ def _score(views, loc, score, rb, delta, x, ys):
         return _pixel_rms(np.vstack(residuals))
 
     train = evaluate(views, ys)
+    if loc:
+        evaluate(loc, held)  # Per-frame diagnostics only, never pooled with scoring pixels.
     test = evaluate(score, held) if score else None
     return train, test, held, per_frame
 
@@ -634,3 +672,87 @@ def solve_handeye_ba(
     groups = _split_views(sessions, localization_frame_ids, scoring_frame_ids)
     fit = fit_joint_offsets and (config is None or config.fit_joint_offsets)
     return _fit_visual(*groups, rb_bare, X_init, fit, max_std_rad, np.zeros(7))
+
+
+def render_handeye_report_md(result_payload: dict[str, Any]) -> str:
+    """Render a single-session calibration from the saved JSON fields."""
+    data = result_payload
+    split = data["holdout_split"]
+    obs = data["observability"]
+    offset = data["joint_offset"]
+    x = np.asarray(data["X_flange_to_cam"])
+    rpy = Rotation.from_matrix(x[:3, :3]).as_euler("xyz", degrees=True)
+
+    def fmt(value):
+        return "—" if value is None else f"{value:.5g}"
+
+    def vector(values):
+        return ", ".join(map(fmt, values))
+
+    groups = {
+        "Training": split["train_frame_ids"],
+        "Localization": split["localization_frame_ids"],
+        "Scoring": split["scoring_frame_ids"],
+    }
+    counts = " / ".join(str(len(ids)) for ids in groups.values())
+    lines = [
+        "# Hand-eye calibration",
+        "",
+        f"- Session `{data['session_id']}`",
+        f"- Frames (training / localization / scoring) {counts}",
+        f"- `fit_joint_offsets` = `{data['fit_joint_offsets']}`",
+        f"- Observability rank {obs['rank']} of 7",
+        f"- Singular values (px/rad) {vector(obs['singular_values_px_per_rad'])}",
+        f"- Condition number on observable directions {fmt(obs['condition_number'])}",
+        "",
+        "## Extrinsics and board dispersion",
+        "",
+        f"- `X_flange_to_cam` translation (mm) {vector(1000 * x[:3, 3])}",
+        f"- Roll, pitch, yaw (RPY, fixed XYZ, deg) {vector(rpy)}",
+        f"- Training board dispersion {fmt(data['board_translation_disp_mm'])} mm / "
+        f"{fmt(data['board_rotation_disp_deg'])} deg",
+        "",
+        "## Reprojection RMS",
+        "",
+        "| Training (px) | Held-out scoring (px) |",
+        "| ---: | ---: |",
+        f"| {fmt(data['train_reprojection_rms_px'])} | {fmt(data['heldout_reprojection_rms_px'])} |",
+        "",
+        "## Joint offsets",
+        "",
+        "| Joint | Observable | delta_q (deg) | delta_q (mrad) | Std (deg) | Std (mrad) |",
+        "| --- | --- | ---: | ---: | ---: | ---: |",
+    ]
+    for j, (ok, dq, std) in enumerate(
+        zip(offset["observable_mask"], offset["delta_q_rad"], offset["std_rad"], strict=True), 1
+    ):
+        std_deg = np.rad2deg(std) if std is not None else None
+        std_mrad = 1000 * std if std is not None else None
+        lines.append(
+            f"| J{j} | {'Yes' if ok else 'No'} | {fmt(np.rad2deg(dq))} | {fmt(1000 * dq)} "
+            f"| {fmt(std_deg)} | {fmt(std_mrad)} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Per-frame RMS",
+            "",
+            "The worst RMS in each group is **bold**. Only scoring frames contribute to held-out RMS.",
+            "",
+            "| Frame | Group | RMS (px) |",
+            "| --- | --- | ---: |",
+        ]
+    )
+    roles = {str(fid): role for role, ids in groups.items() for fid in ids}
+    seen = set()
+    for fid, rms in sorted(data["per_frame_rms_px"].items(), key=lambda pair: -pair[1]):
+        role = roles[fid]
+        value = fmt(rms) if role in seen else f"**{fmt(rms)}**"
+        seen.add(role)
+        label = fid.replace("|", r"\|").replace("\n", " ")
+        lines.append(f"| {label} | {role} | {value} |")
+    if data["warnings"]:
+        lines.extend(["", "## Warnings", ""])
+        lines.extend(f"- {warning}" for warning in data["warnings"])
+    return "\n".join(lines) + "\n"
