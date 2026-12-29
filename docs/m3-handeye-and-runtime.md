@@ -2,9 +2,9 @@
 
 [项目首页](../README.md) · [M1 离线实验](m1-offline-experiment.md) · [M2 标定与评测](m2-calibration-and-eval.md) · [真机 SOP](real-robot-sop.md)
 
-到这一步，**M1（采集与延迟）、M2（负载、动态惯量、M0–M5 摩擦与 L1–L3 评测）、M3（零 ROS 手眼标定与关节零偏联合优化）以及 M4（`CalibratedFrankaRuntime` 运行时封装）的离线工具链已全部打通**，并且两轮独立只读审查提出的 P0/P1 安全与数据完整性问题均已完成修复与回归测试。
+到这一步，**M1（采集与延迟）、M2（负载、动态惯量、M0–M5 摩擦与 L1–L3 评测）、M3（手眼标定与关节零偏联合优化）以及 M4（`CalibratedFrankaRuntime` 运行时封装）的离线工具链已全部打通**，并且两轮独立只读审查提出的 P0/P1 安全与数据完整性问题均已完成修复与回归测试。
 
-## 1. 零 ROS 手眼标定与关节零偏联合优化
+## 1. 手眼标定与关节零偏联合优化
 
 ### 1.1 为什么 J1 和 J7 无法靠视觉或重力单独辨识？
 
@@ -16,16 +16,28 @@
 
 纯视觉光束法平差（BA）能压低重投影误差，但腕部小偏移与偏心负载质心容易发生耦合；纯重力残差对俯仰轴敏感，却受限于传感器零偏和低灵敏度轴。联合融合在统一的白化非线性最小二乘中同时求解 $\delta q_{2..6}$、外参 $X = {}^F T_C$、各会话板位姿 $\{Y_s\}$、负载参数 $\theta = (m, mr_F)$ 和力矩偏置 $\beta$，并在独立的**定位帧 / 评分帧**和留出停留姿态上检验泛化。
 
-针对仅有一块 `DFOPTIX CC200-15-11.25` 标定板的使用场景，当配置为 `dictionary: auto` 时，OpenCV 检测入口会在首张有效图像上自动选出匹配角点最多、容量最小的 ArUco 字典，随后在整个会话内**强制冻结**，禁止跨帧切换。所有几何投影、PnP、多算法 `AX=XB`（Tsai / Park / Daniilidis）、可观测性秩检与 2D BA 均基于纯 NumPy/SciPy，无 ROS 依赖，未安装 OpenCV/RealSense 时也可完整离线运行。
+针对仅有一块 `DFOPTIX CC200-15-11.25` 标定板的使用场景，当配置为 `dictionary: auto` 时，OpenCV 检测入口会在首张有效图像上自动选出匹配角点最多、容量最小的 ArUco 字典，随后在整个会话内**强制冻结**，禁止跨帧切换。所有几何投影、PnP、多算法 `AX=XB`（Tsai / Park / Daniilidis）、可观测性秩检与 2D BA 均基于 NumPy/SciPy，可直接使用已保存的角点离线求解，无需安装 OpenCV 或 RealSense SDK。
 
 ### 1.3 运行方式与典型结果
 
-优先运行 `.venv/bin/python experiments/handeye.py`。可直接在[实验脚本](../experiments/handeye.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
+在仓库根目录运行[手眼实验脚本](../experiments/handeye.py)。不传参数时，脚本比较四种估计方法，将报告和图表写入 `outputs/handeye_<时间戳>/`。传入已有的 Panda 手眼会话时，脚本读取保存的帧，打印外参、重投影误差与关节零偏。两种用法均无需连接相机或机械臂。
+
+```bash
+# 合成实验
+uv run experiments/handeye.py
+
+# 已准备好环境和采集数据时，可直接调试求解过程
+uv run --no-sync experiments/handeye.py outputs/real_handeye
+```
+
+需要指定合成实验输出路径、保存 `handeye_result.json` 或联合求解零偏时，按任务选择对应的 CLI 命令。替换示例中的会话目录后再运行。
 
 ```bash
 uv run franka-twin sim2sim --suite m3 --output outputs/m3_offline_handeye
-uv run franka-twin handeye solve --session <session_dir> --output <out_dir>
-uv run franka-twin joint-offset --dwell-run <bare_dwells> --loaded-dwell-run <loaded_dwells> --handeye-session <he_dir> --output <out_dir>
+uv run franka-twin handeye solve --session outputs/real_handeye --output outputs/real_he_solve
+uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwells \
+  --loaded-dwell-run outputs/real_session/loaded_dwells \
+  --handeye-session outputs/real_handeye --output outputs/real_offset
 ```
 
 在 [辨识协议 §5.4](identification-plan.md#54-可复算的视觉秩检查) 的 15 姿态合成算例上（输出至 `outputs/m3_offline_handeye/`）：
@@ -46,11 +58,11 @@ uv run franka-twin joint-offset --dwell-run <bare_dwells> --loaded-dwell-run <lo
 既然本机 Panda 与 DM4310+D435i 工装此前已经完成过称重和真机联调，后续从离线进入真机实验时，建议按以下最短路径推进：
 
 1. **离线已闭环（无需重复做）**：`franky-control 2.1.0+libfranka.0.9.2` 绑定适配、`PREEMPT_RT` 内核检查、Run v2 原子读写、延迟/负载/动态惯量/M0–M4 摩擦/L1–L3 评测、M3 手眼与零偏联合求解、M4 运行时与全部 P0/P1 安全守卫。
-2. **可选依赖已锁版本安装**：`uv sync --locked --group dev --extra handeye --extra neural` 可一次性补齐 `opencv-contrib-python`、`pyrealsense2`（D435i 采图与 ChArUco 检测）和 `torch`（`M5` 神经摩擦）。
+2. **可选依赖已锁版本安装**：`uv sync --locked --extra handeye --extra neural` 可一次性补齐 `opencv-contrib-python`、`pyrealsense2`（D435i 采图与 ChArUco 检测）和 `torch`（`M5` 神经摩擦）。
 3. **上机前现场确认（每次开机一次）**：
    - 若工装/支架/走线自上次称重后未拆改，沿用现有实测参考；
    - 按 [real-robot-sop.md §4](real-robot-sop.md#4-现场准备与-desk-负载核查) 核对 Desk `m_ee`、FCI `m_load` 与 `m_total` 符合当前模式（辨识 `bare-only` 为三零，运行时只选单一登记来源）；
-   - 核准连接时写入的碰撞阈值（`--approve-collision-behavior`），先跑 `doctor --host <ip> --approve-collision-behavior` 只读复核状态，再按授权执行纯力矩采集。
+   - 带地址的 `check_panda.py` 和 `doctor --host` 连接时都会写入碰撞阈值。先核准写入参数和设备地址，获授权后再复核状态和三项质量。
 4. **真机实验进度与必做待做清单**：
 
    **已完成（现有实测数据保留，勿删除）**
@@ -66,22 +78,29 @@ uv run franka-twin joint-offset --dwell-run <bare_dwells> --loaded-dwell-run <lo
    - [ ] **跨负载泛化验证与真机闭环消融对照**：用“空载本体摩擦 + 配对负载”预测已采的装夹爪 `03..06_fourier` 验证泛化能力；随后按 `CalibratedFrankaRuntime` 逐项启用（基线 → 负载 → 零偏 → 保守摩擦补偿）采集真机闭环对照。
    - [ ] **（可选）降低采集链路丢包率**：下次采集前检查笔记本有线网卡节能/中断延迟与 CPU 调频策略，尽量压低当前约 1% 的 2–4 ms FCI 短丢包。
 
-5. **后续实机与离线命令参考（每段动作均强制人工 `y/N` 确认）**：
+5. **后续实机与离线命令参考**
+
+以下真机步骤仅供通过验收后获授权的操作员使用，执行前按[真机操作手册](real-robot-sop.md)核对。将两处 `<robot_ip>` 替换为同一个已核准的机器人地址。离线准备好依赖后用 `uv run --no-sync` 复用环境。`collect` 在每个大阶段预检完成后要求人工输入大写 `RUN`，一次确认覆盖列出的所有子任务。
 
 ```bash
-# 1) 只读核对连接、报错与三项质量（拆夹爪后确认 m_ee == m_load == m_total == 0）
-uv run --no-sync franka-twin doctor --host 172.16.1.2 --approve-collision-behavior
+# 1) 确认获准写入碰撞阈值。拆夹爪后核对报错和 m_ee == m_load == m_total == 0
+uv run --no-sync examples/check_panda.py --host "<robot_ip>" --approve-collision-behavior
 
 # 2) 空载裸法兰全套辨识采集（本体 step + bare_dwells + 4 段 Fourier）
-uv run --no-sync franka-twin collect --profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml \
+uv run --no-sync franka-twin collect --host "<robot_ip>" \
+  --profile configs/bare.yaml --dwell-profile configs/dm4310_d435i.yaml \
   --stages ready step dwells fourier --load-state bare --session outputs/real_bare_session \
   --execute --approve-collision-behavior
+```
 
+后续处理使用已保存的数据，不需要连接机械臂。第 4 步仅在尚未安装所需依赖时执行。
+
+```bash
 # 3) 将 bare_dwells 复制到带载会话目录，完成配对负载与 6D 动态惯量标定
 cp -r outputs/real_bare_session/bare_dwells outputs/real_session/bare_dwells
 
 # 4) 离线补装 CPU 版 torch（随时可做，无需连接机器人）
-uv sync --locked --group dev --extra handeye --extra neural
+uv sync --locked --extra handeye --extra neural
 
 # 5) 分别跑空载本体标定（含 M5）与带载配对标定（含 6D 动态惯量）+ 重力视觉零偏融合
 uv run --no-sync franka-twin calibrate --session outputs/real_bare_session --output outputs/real_bare_cal

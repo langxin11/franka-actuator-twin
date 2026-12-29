@@ -81,10 +81,23 @@ $$
 
 ## 3. 运行方式与结果解读
 
-在仓库根目录运行 `.venv/bin/python experiments/latency.py`。可直接在[实验脚本](../experiments/latency.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
+只检查延迟估计时，先运行[单次阶跃示例](../examples/step_latency.py)。它会打印命令边沿、速度起跳和延迟拍数。需要七轴扫描、动量与扫频交叉验证时，再运行[完整实验](../experiments/latency.py)。
 
 ```bash
-uv run franka-twin sim2sim --output outputs/m1_offline_experiment
+uv run examples/step_latency.py
+uv run experiments/latency.py
+```
+
+完整实验把数据写入 `outputs/latency_<时间戳>/`。修改估计算法后，可直接读取其中的 `runs/step_j4_pos`，省去整套仿真。将下方路径换为脚本打印的实际目录。
+
+```bash
+uv run --no-sync examples/step_latency.py "outputs/latency_<时间戳>/runs/step_j4_pos"
+```
+
+如果下游流程要求固定输出路径，完整实验也可通过 CLI 启动。与上面的完整实验二选一即可。
+
+```bash
+uv run franka-twin sim2sim --suite m1 --output outputs/m1_offline_experiment
 ```
 
 可通过 `--delay` 修改真值延迟拍数，`--seed` 固定随机种子，`--no-plot` 或 `--no-save-runs` 跳过绘图或落盘。默认会在输出目录生成 `summary.json`、合成 Run v2 样本以及三张双栏科研图（PDF 与 600 dpi PNG）：
@@ -105,4 +118,4 @@ uv run franka-twin sim2sim --output outputs/m1_offline_experiment
 1. **大延迟下的阻抗保持稳定性**：使用 `DEFAULT_JOINT_STIFFNESS` 与 `DEFAULT_JOINT_DAMPING` 在无摩擦 M0 模型上做阶跃测试时，由于腕部惯量较小，延迟达到 $L \ge 6$ ms 后闭环阻尼项会激发振荡，命令力矩在 $L=9\sim10$ ms 甚至冲至 69–87 N·m。降低保持增益（如 `Kp/4, Kd/2`）后，$L=0..10$ 全部稳定。真机实验必须按实际延迟和刚度重新核验相位裕度。
 2. **单步（1 ms）动量平衡的噪声放大**：在 $5\times 10^{-4}$ rad/s 的速度噪声下，1 ms 差分 $(p_{k+1}-p_k)/h$ 会把噪声放大 1000 倍，使残差平台抬高至约 `0.34 N·m`（远大于 1 拍延迟对应的约 `0.0007 N·m` 信号差）。算法已如实将含噪单步曲线标记为 `is_ambiguous=true`，而非强行给出结论。真机含噪场景应优先结合静止阶跃与 Chirp FRF，并在 M2 中采用多拍积分动量窗（如 20–40 ms）抑制差分噪声。
 3. **真机默认低通滤波的影响**：`franky` / `libfranka` 在 `Robot.move` 默认启用 100 Hz 截止频率的一阶低通滤波。它本身会引入约 1.5–1.6 ms 的群延迟，若不单独建模，FRF 和阶跃都会把滤波滞后一并计入等效延迟。
-4. **当前仍限于离线验证**：本文全部结果均来自 MuJoCo 合成仿真。独立审查也明确列出真机放行前的剩余事项：完整规划路径的工具几何自碰撞预检、会话启动时的 `Idle`/静止/`bare-only` 联锁、停止后的实测速度与模式复核、带载辨识时的显式 `g_cfg` 传递，以及 M3/M4 步进期间的限位/接触中止保护。因此 `franka-twin collect --execute` 仍保持阻断状态。
+4. **当前仍限于离线验证**：本文全部结果均来自 MuJoCo 合成仿真。独立审查也明确列出真机放行前的剩余事项：完整规划路径的工具几何自碰撞预检、会话启动时的 `Idle`/静止/`bare-only` 联锁、停止后的实测速度与模式复核、带载辨识时的显式 `g_cfg` 传递，以及 M3/M4 步进期间的限位/接触中止保护。仅预检时使用 `uv run franka-twin collect`，不要添加 `--execute`。现场放行要求见[真机操作手册](real-robot-sop.md)。

@@ -42,16 +42,27 @@ $$
 
 ## 3. 运行方式与结果解读
 
-运行 `.venv/bin/python experiments/calibrate.py` 生成合成会话，完成辨识与 L1–L3 评测。传入已有会话目录可跳过数据生成。可直接在[实验脚本](../experiments/calibrate.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
+在仓库根目录运行[标定脚本](../experiments/calibrate.py)。不传参数时，它会生成一组带真值的合成数据，比较 M0–M4，完成负载辨识和 L1–L3 评测。
 
 ```bash
-uv run franka-twin sim2sim --suite m2 --output outputs/m2_offline_calibration
+uv run experiments/calibrate.py
 ```
 
-也可以直接对任意符合 v2 Run 契约的会话目录运行：
+**复用同一组数据比较模型**时，在脚本中调整 `run_offline_calibration` 的 `models` 参数，把上次打印的 `session/` 目录传给脚本。也可以传入包含相应训练、验证和终测 Run 的采集会话。每次拟合都将结果写到新的 `outputs/calibration_<时间戳>/` 目录。`--no-sync` 仅跳过依赖同步，传入会话目录才会跳过数据生成。
 
 ```bash
-uv run franka-twin calibrate --session <session_dir> --output <output_dir> --no-neural --full-inertia
+uv run --no-sync experiments/calibrate.py "outputs/calibration_<时间戳>/session"
+```
+
+**固定输出目录**时可改用 CLI。按输入来源选择一条即可。
+
+```bash
+# 生成合成数据并标定
+uv run franka-twin sim2sim --suite m2 --output outputs/m2_offline_calibration
+
+# 读取已有会话并标定，按实际路径替换输入和输出目录
+uv run franka-twin calibrate --session outputs/real_session --output outputs/real_cal \
+  --no-neural --full-inertia
 ```
 
 输出目录包含 `report.md`、`calibration_report.json`、`calibrated_params.json`（含 `armature`、`delay_steps`、负载与选中摩擦参数）、各模型 JSON 文件及两张双栏科研图：
@@ -63,4 +74,4 @@ uv run franka-twin calibrate --session <session_dir> --output <output_dir> --no-
 
 - **单步/多拍动量噪声边界**：在 `2e-4 rad/s` 噪声与强非对称 M3 摩擦下，20 拍积分动量窗虽命中真值 `L=2`，但次优候选仍落在 2% 容差内，因此算法诚实地保持 `is_ambiguous=true`。实机仍应以静止阶跃和 Chirp FRF 交叉校验为主。
 - **转子惯量与滤波链路**：当前合成标定脚本将 `ground_truth.armature` 显式标记为 `synthetic_ground_truth_prior` 并完整写入导出参数以便复现；真机流程需启用训练集估计或独立标定先验，并把 `libfranka` 默认 100 Hz 一阶低通滤波统一贯通到训练标签和仿真评估。
-- **真机安全门禁**：`collect --execute` 保持阻断。正式真机放行前仍需补齐：强制绑定已审核工具几何和真实速度/加速度上限的预检（不允许普通开关跳过）、辨识 Run 强制要求三质量通道完整、运行时独立核验 `m_ee`、更严格的跨会话切片防泄漏检查，以及连续速度域上的 `franky` 摩擦折扣验证。
+- **离线标定**直接读取已有数据，无需执行 `collect --execute`。正式真机放行前仍需核验强制绑定已审核工具几何和真实速度/加速度上限的预检（不允许普通开关跳过）、辨识 Run 强制要求三质量通道完整、运行时独立核验 `m_ee`、更严格的跨会话切片防泄漏检查，以及连续速度域上的 `franky` 摩擦折扣验证。
