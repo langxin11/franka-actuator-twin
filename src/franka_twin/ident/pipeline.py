@@ -6,7 +6,7 @@ import json
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -37,6 +37,7 @@ from franka_twin.sim.report import (
     _serialize_eval_entry,
     render_calibration_report_md,
 )
+from franka_twin.sim.synthetic import default_panda_armature
 
 
 def _load_optional_run(path: Path) -> RunData | None:
@@ -152,6 +153,8 @@ def run_offline_calibration(
     generate_plots: bool = True,
     delay_override: int | None = None,
     armature: np.ndarray | None = None,
+    armature_mode: Literal["default", "zero", "iv"] = "default",
+    estimate_bias: bool = False,
     robot_model: str = "panda",
 ) -> dict[str, Any]:
     """Run full offline M2 calibration: latency, payload (+6D inertia), M0-M5 friction & L1-L3."""
@@ -291,6 +294,8 @@ def run_offline_calibration(
                     "dynamic_reason": dyn_res.reason,
                     "dynamic_heldout_rmse_nm": dyn_res.heldout_rmse_nm,
                     "prior_heldout_rmse_nm": dyn_res.prior_heldout_rmse_nm,
+                    "raw_principal_moments": dyn_res.raw_principal_moments,
+                    "projected_floor_count": dyn_res.projected_floor_count,
                     "prior_inertia_3x3": prior_inertia_saved.tolist(),
                 }
 
@@ -357,26 +362,37 @@ def run_offline_calibration(
     if not selected_models:
         raise ValueError("No friction models selected after applying --no-neural")
 
+    armature_input: np.ndarray | Literal["iv"]
     if armature is not None:
-        fixed_arm = np.asarray(armature, dtype=np.float64)
+        armature_input = np.asarray(armature, dtype=np.float64)
         armature_source = "explicit_prior"
     elif train_runs[0].meta.get("ground_truth", {}).get("armature") is not None:
-        fixed_arm = np.asarray(train_runs[0].meta["ground_truth"]["armature"], dtype=np.float64)
+        armature_input = np.asarray(train_runs[0].meta["ground_truth"]["armature"], dtype=np.float64)
         armature_source = "synthetic_ground_truth_prior"
-    else:
-        fixed_arm = np.zeros(7, dtype=np.float64)
+    elif armature_mode == "zero" or (armature_mode == "default" and robot_model == "fr3"):
+        armature_input = np.zeros(7)
         armature_source = "zero_default"
+    elif armature_mode == "iv":
+        armature_input = "iv"
+        armature_source = "iv_estimated"
+    elif armature_mode == "default":
+        armature_input = default_panda_armature()
+        armature_source = "default_panda_armature"
+    else:
+        raise ValueError(f"Unknown armature_mode: {armature_mode}")
     dataset = build_friction_windows(
         train_runs,
         phys_rb,
         reg_rb_model=bare_rb,
         delay_steps=delay_steps,
         command_lpf_cutoff_hz=cutoff,
-        armature=fixed_arm,
+        armature=armature_input,
+        estimate_bias=estimate_bias,
         window_steps=40,
         stride_steps=10,
         smooth_velocity=True,
     )
+    fixed_arm = dataset.armature.copy()
     fitted = fit_friction_suite(dataset, models=selected_models)
 
     friction_dir = out / "friction_models"
@@ -394,6 +410,7 @@ def run_offline_calibration(
             command_lpf_cutoff_hz=cutoff,
             friction_model=name,
             armature=fitted[name].armature,
+            bias_torque_nm=fitted[name].bias_torque,
             friction_params=fitted[name].to_plant_friction_params(),
             payload=phys_payload,
             registered_payload=None,
@@ -489,6 +506,8 @@ def run_offline_calibration(
         "selection_split": "val_select",
         "armature_source": armature_source,
         "armature": fixed_arm.tolist(),
+        "bias_torque_nm": winner_fit.bias_torque.tolist(),
+        "bias_source": dataset.metadata.get("bias_source", "zero"),
         "friction_train_rmse_nm": {
             name: fitted[name].train_rmse_per_joint.tolist() for name in selected_models
         },
@@ -518,6 +537,7 @@ def run_offline_calibration(
         "joint_offset_rad": [0.0] * 7,
         "armature": winner_fit.armature.tolist(),
         "armature_source": armature_source,
+        "bias_torque_nm": winner_fit.bias_torque.tolist(),
         "friction_model": winner_name,
         "friction_params": model_configs[winner_name].friction_params,
         "franky_friction_approx": franky_approx,

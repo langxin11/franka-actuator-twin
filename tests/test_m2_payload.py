@@ -263,6 +263,8 @@ def test_full_inertia_all_six_components_and_nuisance_projection(dynamics):
     assert result.accepted and result.payload.dynamic_inertia_accepted
     assert result.inertia_source == "full_dynamic"
     assert result.rank == 6 and result.condition_number < 3
+    assert result.projected_floor_count == 0
+    assert_allclose(result.raw_principal_moments, np.linalg.eigvalsh(TRUE_I), atol=1e-7)
     assert result.heldout_rmse_nm < 1e-5 < result.prior_heldout_rmse_nm
     assert_allclose(result.inertia_flange_3x3, TRUE_I, atol=1e-7, rtol=0)
     assert result.payload.mass_kg == MASS
@@ -276,6 +278,36 @@ def test_full_inertia_all_six_components_and_nuisance_projection(dynamics):
     exact = identify_dynamic_inertia([corrupted], [held], PRIOR, lpf_cutoff_hz=None)
     assert exact.accepted
     assert_allclose(exact.inertia_flange_3x3, TRUE_I, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "moments, floor_count",
+    [
+        ([-0.003, -0.002, -0.002], 3),
+        ([1e-10, 1e-10, 1e-10], 3),
+        ([-0.005, -0.001, -0.001], 2),
+    ],
+)
+def test_collapsed_inertia_rejected_before_holdout(dynamics, monkeypatch, moments, floor_count):
+    train, held = dynamics
+    # Identity regressors give an exact unconstrained fit. The held-out target
+    # slightly favors the projected tensor over the static prior.
+    prior = np.r_[PRIOR.inertia_flange_3x3.diagonal(), np.zeros(3)]
+    raw = np.r_[moments, np.zeros(3)]
+    projected = np.r_[project_physical_inertia(np.diag(moments)).diagonal(), np.zeros(3)]
+    target = 0.501 * projected + 0.499 * prior
+    assert np.linalg.norm(target - projected) < np.linalg.norm(target - prior)
+    regressions = iter(np.column_stack((np.eye(6), y - prior)) for y in (raw, target))
+    monkeypatch.setattr("franka_twin.ident.payload._assemble", lambda *args: next(regressions))
+
+    result = identify_dynamic_inertia([train], [held], PRIOR)
+    assert not result.accepted and "collapsed" in result.reason
+    assert result.projected_floor_count == floor_count
+    assert_allclose(result.raw_principal_moments, moments, atol=1e-15)
+    assert result.heldout_rmse_nm is None
+    assert result.payload.dynamic_inertia_accepted is False
+    assert result.inertia_source == PRIOR.inertia_source
+    assert_array_equal(result.inertia_flange_3x3, PRIOR.inertia_flange_3x3)
 
 
 def test_dynamic_fallback(dynamics):

@@ -461,6 +461,22 @@ def _joint_armature(blocks, bias):
     return armature, slope, center
 
 
+def _sliding_bias(joint_index, v_win, y_signed):
+    """Fit a constant offset alongside symmetric Coulomb and viscous friction."""
+    bias = np.zeros(7)
+    mean_velocity = v_win.mean(axis=1)
+    for j in range(7):
+        use = joint_index == j
+        v = mean_velocity[use]
+        if not (np.any(v > 0) and np.any(v < 0)):
+            continue
+        design = np.column_stack((np.ones_like(v), np.sign(v), v))
+        coefficients, _, rank, _ = np.linalg.lstsq(design, y_signed[use], rcond=None)
+        if rank == 3:
+            bias[j] = coefficients[0]
+    return bias
+
+
 def build_friction_windows(
     runs,
     rb_model,
@@ -476,12 +492,15 @@ def build_friction_windows(
     max_delta_tau=None,
     torque_limits=None,
     bias_torque=None,
+    estimate_bias: bool = False,
     command_lpf_cutoff_hz: float | None = None,
 ) -> FrictionWindowDataset:
     """Extract signed momentum labels and per-tick features from independent Runs.
 
     Without reg_rb_model the physical and registered gravity are assumed equal.
     Supply the bare model for a physically loaded, unregistered tool.
+    Use armature="iv" to require active velocity references. When estimating
+    bias, supply only training runs and reuse the fitted bias for replay.
     """
     _integer("window_steps", window_steps, 1)
     _integer("stride_steps", stride_steps, 1)
@@ -491,7 +510,11 @@ def build_friction_windows(
         raise ValueError("vel_threshold must be finite and nonnegative")
     if estimate_armature and armature is not None:
         raise ValueError("Cannot specify both fixed and estimated armature")
-    rotor = _rotor(armature)
+    if estimate_bias and bias_torque is not None:
+        raise ValueError("Cannot combine explicit bias_torque with estimate_bias=True")
+    require_iv = isinstance(armature, str) and armature == "iv"
+    estimate_armature = estimate_armature or require_iv
+    rotor = _rotor(None if require_iv else armature)
     bias = _vector(bias_torque, "bias_torque")
     runs = list(runs)
     reports = [
@@ -501,6 +524,8 @@ def build_friction_windows(
         for run in runs
     ]
     iv = any(run.meta.get("reference_active") and "dq_ref" in run.arrays for run in runs)
+    if require_iv and not iv:
+        raise ValueError("IV armature requires an active dq_ref in training runs")
     args = runs, reports, rb_model, reg_rb_model, delay_steps
     blocks = list(
         _blocks(
@@ -520,6 +545,9 @@ def build_friction_windows(
         else:
             method = "NNLS"
             rotor, slope, center = _joint_armature(blocks, bias)
+            if estimate_bias:
+                # Fit the intercept on sliding windows instead of using the joint fit's offset.
+                bias.fill(0)
 
     rows, velocity, position, forces = [], [], [], []
     w = window_steps
@@ -539,11 +567,20 @@ def build_friction_windows(
             position.append(q)
             forces.append(block.cg[i : i + w, j])
     data = np.asarray(rows, float).reshape(-1, 5)
+    run_index, start_index, joint_index = data[:, :3].astype(int).T
+    v_win = np.asarray(velocity).reshape(-1, w)
+    y_signed = data[:, 4]
+    bias_source = "explicit" if bias_torque is not None else "zero"
+    if estimate_bias:
+        bias = _sliding_bias(joint_index, v_win, y_signed)
+        y_signed -= bias[joint_index]
+        bias_source = "training_ols_intercept"
     raw = _blocks(*args, rest_only=True, command_alpha=alpha) if smooth_velocity else blocks
     rest = _rest_samples(raw, rotor, bias, slope, center)
     metadata = dict(
         armature_method=method,
         command_lpf_cutoff_hz=command_lpf_cutoff_hz,
+        bias_source=bias_source,
         bias_slope=slope.tolist(),
         q_star=center.tolist(),
         window_steps=int(w),
@@ -551,12 +588,14 @@ def build_friction_windows(
         fingerprints=[run_data_fingerprint(run) for run in runs],
     )
     return FrictionWindowDataset(
-        *data[:, :3].astype(int).T,
-        np.asarray(velocity).reshape(-1, w),
+        run_index,
+        start_index,
+        joint_index,
+        v_win,
         np.asarray(position).reshape(-1, w),
         np.asarray(forces).reshape(-1, w),
         data[:, 3],
-        data[:, 4],
+        y_signed,
         rotor,
         bias,
         int(delay_steps),

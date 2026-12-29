@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+from franka_twin import cli
 from franka_twin.core import RunData, load_profile
 from franka_twin.ident import (
     FrictionFitResult,
@@ -28,7 +29,9 @@ from franka_twin.sim import (
     PlantConfig,
     RigidBodyModel,
     cad_scaled_dm4310_payload,
+    default_panda_armature,
     frames_to_run_data,
+    generate_fourier_run,
     generate_paired_dwell_runs,
 )
 
@@ -225,7 +228,10 @@ def test_pipeline_uses_momentum_and_100hz_in_fit_and_both_evaluations(
         return SimpleNamespace(best_lag=2, is_ambiguous=False, valid_joints=[0], warnings=[])
 
     monkeypatch.setattr(pipeline, "estimate_momentum_latency", momentum)
-    report = _calibrate(tmp_path)
+    # The fixture's plant has no rotor inertia.
+    report = _calibrate(tmp_path, armature_mode="zero")
+    assert report["armature_source"] == "zero_default"
+    assert_array_equal(report["armature"], np.zeros(7))
     assert report["delay_steps"] == 2 and report["command_lpf_cutoff_hz"] == 100
     for split in ("val_select", "test_final"):
         assert report[split]["M0"]["l1"]["rmse_nm"]["all_7"] < 1e-10
@@ -233,6 +239,81 @@ def test_pipeline_uses_momentum_and_100hz_in_fit_and_both_evaluations(
     assert fit.metadata["command_lpf_cutoff_hz"] == 100 and fit.delay_steps == 2
     params = json.loads((tmp_path / "calibrated_params.json").read_text())
     assert params["command_lpf_cutoff_hz"] == 100
+
+
+@pytest.mark.parametrize(
+    "model, source, expected",
+    [
+        ("panda", "default_panda_armature", default_panda_armature()),
+        ("fr3", "zero_default", np.zeros(7)),
+    ],
+)
+def test_pipeline_default_armature(session, tmp_path, model, source, expected):
+    report = _calibrate(tmp_path, delay_override=2, robot_model=model)
+    assert report["armature_source"] == source
+    assert report["bias_source"] == "zero"
+    assert_array_equal(report["bias_torque_nm"], np.zeros(7))
+    params = json.loads((tmp_path / "calibrated_params.json").read_text())
+    assert_array_equal(params["armature"], expected)
+    assert_array_equal(report["armature"], expected)
+
+
+def test_pipeline_armature_precedence(session, tmp_path):
+    session[TRAIN].meta["ground_truth"] = {"armature": [0.02] * 7}
+    report = _calibrate(tmp_path, delay_override=2, armature_mode="iv")
+    assert report["armature_source"] == "synthetic_ground_truth_prior"
+    assert_array_equal(report["armature"], [0.02] * 7)
+    explicit = np.full(7, 0.03)
+    report = _calibrate(tmp_path, delay_override=2, armature_mode="zero", armature=explicit)
+    assert report["armature_source"] == "explicit_prior"
+    assert_array_equal(report["armature"], explicit)
+
+
+def test_calibrate_cli_iv_and_training_bias_replay(session, tmp_path, monkeypatch, capsys):
+    armature = 0.8 * default_panda_armature()
+    train = generate_fourier_run(
+        load_profile("configs/bare.yaml"), duration_s=1.2, amplitude=0.05, armature=armature
+    )
+    train.meta.pop("ground_truth")
+    train.meta["reference_active"] = True
+    train.arrays["tau_cmd"][:, 0] -= 1.0
+    session[TRAIN] = train
+    for name in (VAL, TEST):
+        session[name].meta.pop("command_lpf_cutoff_hz")
+
+    evaluate = pipeline.evaluate_model_suite
+    replay_configs = []
+
+    def record_configs(run, configs, **kwargs):
+        replay_configs.append(configs)
+        return evaluate(run, configs, **kwargs)
+
+    monkeypatch.setattr(pipeline, "evaluate_model_suite", record_configs)
+    args = [
+        "calibrate", "--session", str(tmp_path), "--output", str(tmp_path),
+        "--models", "M0", "M1", "--no-plot", "--delay-override", "2",
+        "--armature-mode", "iv", "--estimate-bias",
+    ]
+    assert cli.main(args) == 0
+    assert "iv_estimated" in capsys.readouterr().out
+    report = json.loads((tmp_path / "calibration_report.json").read_text())
+    params = json.loads((tmp_path / "calibrated_params.json").read_text())
+    assert params["delay_steps"] == 2
+    assert params["armature_source"] == report["armature_source"] == "iv_estimated"
+    assert_allclose(params["armature"], armature, atol=0.002)
+    assert_array_equal(params["armature"], report["armature"])
+    assert report["bias_source"] == "training_ols_intercept"
+    assert report["bias_torque_nm"][0] == pytest.approx(-1.0, abs=0.01)
+    assert_array_equal(params["bias_torque_nm"], report["bias_torque_nm"])
+    assert len(replay_configs) == 2
+    for configs in replay_configs:
+        for config in configs.values():
+            assert_array_equal(config.bias_torque_nm, params["bias_torque_nm"])
+
+
+def test_pipeline_iv_requires_active_reference(session, tmp_path):
+    with pytest.raises(ValueError, match="IV armature requires an active dq_ref"):
+        _calibrate(tmp_path, delay_override=2, armature_mode="iv")
 
 
 @pytest.mark.parametrize("bad", [None, 80, -1])

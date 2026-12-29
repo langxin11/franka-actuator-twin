@@ -342,6 +342,37 @@ def _releases():
     return run
 
 
+def test_training_bias_restores_symmetric_m3_and_breakaway():
+    runs = [_excited(), _releases()]
+    injected = BIAS.copy()
+    injected[0] = -1.0
+    for run in runs:
+        run.arrays["tau_cmd"][:, 0] += injected[0] - BIAS[0]
+    options = dict(smooth_velocity=False, armature=ROTOR)
+    data = build_friction_windows(runs, Arm(), estimate_bias=True, **options)
+    assert data.metadata["bias_source"] == "training_ols_intercept"
+    assert_allclose(data.bias_torque, injected, atol=1e-12)
+    expected = build_friction_windows(runs, Arm(), bias_torque=injected, **options)
+    assert expected.metadata["bias_source"] == "explicit"
+    assert_allclose(data.y_signed, expected.y_signed, atol=1e-12)
+    assert_allclose(data.y_mag, expected.y_mag, atol=1e-12)
+    assert data.rest.is_breakaway.sum() == 14
+    assert_allclose(data.rest.y_signed, expected.rest.y_signed, atol=1e-12)
+    fit = fit_friction_model("M3", data)
+    assert not fit.degraded_joints
+    assert_allclose(fit.params["coulomb_neg"], FC, atol=1e-12)
+    assert_allclose(fit.params["coulomb_pos"], FC, atol=1e-12)
+    with pytest.raises(ValueError, match="Cannot combine explicit bias_torque"):
+        build_friction_windows(runs, Arm(), bias_torque=injected, estimate_bias=True)
+
+
+@pytest.mark.parametrize("v", [np.linspace(0.1, 0.5, 160), np.repeat([-0.2, 0.2], 100)])
+def test_training_bias_requires_bidirectional_full_rank_windows(v):
+    run = _trace(v)
+    data = build_friction_windows([run], Arm(), estimate_bias=True, smooth_velocity=False)
+    assert_allclose(data.bias_torque, 0)
+
+
 def test_rest_hysteresis_and_breakaway_direction():
     run = _releases()
     run.arrays["dq"][12] = 0.01  # isolated spike is rejected by the median

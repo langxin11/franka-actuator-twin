@@ -250,6 +250,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--no-neural", action="store_true", help="Skip M5 PyTorch neural friction training.")
     p_cal.add_argument("--full-inertia", action="store_true", help="Fit full 6D COM inertia from dynamic tau_J.")
     p_cal.add_argument("--no-plot", action="store_true", help="Skip generating M2 figures.")
+    p_cal.add_argument(
+        "--delay-override",
+        type=int,
+        default=None,
+        help="Optional integer 1 kHz delay override in ticks.",
+    )
+    p_cal.add_argument(
+        "--armature-mode",
+        choices=["default", "zero", "iv"],
+        default="default",
+        help="Rotor armature prior when not present in run metadata (default: default).",
+    )
+    p_cal.add_argument(
+        "--estimate-bias",
+        action="store_true",
+        help="Estimate per-joint constant torque intercept bias on training windows.",
+    )
 
     p_eval = sub.add_parser("eval", help="Compare a calibration with bare-arm M0 on a held-out Run.")
     p_eval.add_argument("--run", required=True, type=Path, help="Run v2 directory.")
@@ -775,6 +792,9 @@ def _cmd_calibrate(
     no_neural: bool,
     full_inertia: bool,
     no_plot: bool,
+    delay_override: int | None = None,
+    armature_mode: Literal["default", "zero", "iv"] = "default",
+    estimate_bias: bool = False,
 ) -> int:
     from franka_twin.ident.pipeline import run_offline_calibration
 
@@ -785,6 +805,9 @@ def _cmd_calibrate(
         no_neural=no_neural,
         full_inertia=full_inertia,
         generate_plots=not no_plot,
+        delay_override=delay_override,
+        armature_mode=armature_mode,
+        estimate_bias=estimate_bias,
     )
     _show_calibration(report, "Offline calibration")
     return 0
@@ -862,6 +885,7 @@ def _show_calibration(report: dict, title: str) -> None:
     test = report["test_final"]
     rows = [
         ("Output", str(report["output_dir"])),
+        ("Armature source", report["armature_source"]),
         (
             "Latency",
             f"{report['delay_steps']} ticks, momentum (20 ticks)={report['latency']['momentum_20tick']['best_lag']}",
@@ -1478,6 +1502,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.no_neural,
             args.full_inertia,
             args.no_plot,
+            delay_override=args.delay_override,
+            armature_mode=args.armature_mode,
+            estimate_bias=args.estimate_bias,
         )
     if args.command in ("eval", "export-load"):
         try:

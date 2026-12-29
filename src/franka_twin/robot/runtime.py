@@ -97,6 +97,7 @@ class CalibratedParameters:
         # Discard offline diagnostics and replay-only metadata.
         data.pop("command_lpf_cutoff_hz", None)
         data.pop("armature_source", None)
+        data.pop("bias_torque_nm", None)
         data.pop("warnings", None)
         payload = data.pop("payload")
         payload.pop("inertia_source", None)

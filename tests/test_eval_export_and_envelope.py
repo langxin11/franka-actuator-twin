@@ -30,6 +30,7 @@ from franka_twin.sim import (
     render_calibration_report_md,
     render_eval_report_md,
 )
+from franka_twin.sim.plant import plant_config_from_params
 from test_campaign_ux_and_resume import client as client
 from test_m2_mujoco_plant import m5_params
 
@@ -122,6 +123,18 @@ def params(tmp_path):
     }
     path.write_text(json.dumps(data))
     return path
+
+
+def test_torque_bias_is_replay_only(params):
+    data = json.loads(params.read_text())
+    data["bias_torque_nm"] = [-1.0] + [0.0] * 6
+    params.write_text(json.dumps(data))
+    replay = plant_config_from_params(data)
+    np.testing.assert_array_equal(replay.bias_torque_nm, data["bias_torque_nm"])
+    runtime = CalibratedParameters.from_json(params)
+    assert "bias_torque_nm" not in asdict(runtime)
+    assert runtime.franky_friction_approx is None
+    assert runtime.friction_params == data["friction_params"]
 
 
 def test_export_flange_inertia(params, tmp_path, capsys):

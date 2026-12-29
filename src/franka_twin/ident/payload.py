@@ -65,7 +65,12 @@ def _second_moment(inertia: np.ndarray) -> np.ndarray:
     return 0.5 * np.trace(inertia) * np.eye(3) - inertia
 
 
-def project_physical_inertia(I_3x3: np.ndarray, *, min_second_moment=1e-9) -> np.ndarray:
+_MIN_SECOND_MOMENT = 1e-9
+
+
+def project_physical_inertia(
+    I_3x3: np.ndarray, *, min_second_moment=_MIN_SECOND_MOMENT
+) -> np.ndarray:
     """Project the second mass moment into the strictly positive definite cone."""
     mat = np.asarray(I_3x3, dtype=float)
     if mat.shape != (3, 3) or not np.isfinite(mat).all():
@@ -500,6 +505,8 @@ class DynamicInertiaResult:
     sigma_min: float | None = None
     heldout_rmse_nm: float | None = None
     prior_heldout_rmse_nm: float | None = None
+    raw_principal_moments: tuple[float, float, float] | None = None
+    projected_floor_count: int = 0
 
     @property
     def inertia_flange_3x3(self) -> np.ndarray:
@@ -776,7 +783,18 @@ def identify_dynamic_inertia(
         if not np.isfinite(cond) or cond > max_cond:
             return reject(f"Inertia condition number {cond:.6g} exceeds {max_cond:.6g}")
         theta = np.linalg.lstsq(design, y, rcond=None)[0]
-        inertia = project_physical_inertia(np.einsum("i,ijk->jk", theta, _BASIS))
+        raw_inertia = np.einsum("i,ijk->jk", theta, _BASIS)
+        raw_principal = tuple(float(v) for v in np.linalg.eigvalsh(raw_inertia))
+        s_raw = _second_moment(raw_inertia)
+        s_eig = np.linalg.eigvalsh(s_raw)
+        floor_count = int(np.sum(s_eig <= _MIN_SECOND_MOMENT))
+        diagnostics.update(raw_principal_moments=raw_principal, projected_floor_count=floor_count)
+        if floor_count == 3 or max(raw_principal) <= 0.0:
+            return reject(
+                "Unconstrained 6D inertia collapsed to the physical projection floor "
+                "(non-physical principal moments)"
+            )
+        inertia = project_physical_inertia(raw_inertia)
         candidate = replace(
             static_result,
             inertia_flange_3x3=inertia,
