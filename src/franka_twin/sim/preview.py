@@ -457,32 +457,37 @@ def add_visual_board_to_spec(
 
 
 def _add_preview_stage(spec: mj.MjSpec) -> None:
-    """Add visual-only skybox, z=0 grid table plane, and soft fill light for spatial clarity."""
+    """Add visual-only classic Menagerie deep-blue checker stage (zero collision impact)."""
+    spec.visual.headlight.diffuse = [0.6, 0.6, 0.6]
+    spec.visual.headlight.ambient = [0.3, 0.3, 0.3]
+    spec.visual.headlight.specular = [0.0, 0.0, 0.0]
+    spec.visual.rgba.haze = [0.15, 0.25, 0.35, 1.0]
+
     spec.add_texture(
         name="preview_skybox",
         type=mj.mjtTexture.mjTEXTURE_SKYBOX,
         builtin=mj.mjtBuiltin.mjBUILTIN_GRADIENT,
-        rgb1=[0.38, 0.52, 0.70],
-        rgb2=[0.12, 0.16, 0.22],
+        rgb1=[0.3, 0.5, 0.7],
+        rgb2=[0.0, 0.0, 0.0],
         width=512,
-        height=512,
+        height=3072,
     )
     spec.add_texture(
         name="preview_ground_tex",
         type=mj.mjtTexture.mjTEXTURE_2D,
         builtin=mj.mjtBuiltin.mjBUILTIN_CHECKER,
-        rgb1=[0.84, 0.86, 0.89],
-        rgb2=[0.76, 0.79, 0.83],
+        rgb1=[0.2, 0.3, 0.4],
+        rgb2=[0.1, 0.2, 0.3],
         mark=mj.mjtMark.mjMARK_EDGE,
-        markrgb=[0.58, 0.62, 0.68],
-        width=256,
-        height=256,
+        markrgb=[0.8, 0.8, 0.8],
+        width=300,
+        height=300,
     )
     ground_mat = spec.add_material(
         name="preview_ground_mat",
-        texrepeat=[2.0, 2.0],
+        texrepeat=[5.0, 5.0],
         texuniform=True,
-        reflectance=0.04,
+        reflectance=0.2,
     )
     ground_mat.textures[int(mj.mjtTextureRole.mjTEXROLE_RGB)] = "preview_ground_tex"
     spec.worldbody.add_geom(
@@ -495,14 +500,17 @@ def _add_preview_stage(spec: mj.MjSpec) -> None:
         conaffinity=0,
     )
     spec.worldbody.add_light(
-        name="preview_fill_light",
-        pos=[1.2, -1.2, 2.4],
-        dir=[-0.45, 0.45, -1.0],
+        name="preview_top_light",
+        pos=[0.0, 0.0, 2.0],
+        type=mj.mjtLightType.mjLIGHT_POINT,
+        castshadow=False,
+    )
+    spec.worldbody.add_light(
+        name="preview_dir_light",
+        pos=[0.0, 0.0, 1.5],
+        dir=[0.0, 0.0, -1.0],
         type=mj.mjtLightType.mjLIGHT_DIRECTIONAL,
         castshadow=False,
-        diffuse=[0.52, 0.54, 0.58],
-        specular=[0.14, 0.14, 0.14],
-        ambient=[0.20, 0.20, 0.22],
     )
 
 

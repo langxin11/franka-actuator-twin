@@ -137,9 +137,21 @@ def test_visual_board_and_tool(profile):
         assert table.contype[0] == table.conaffinity[0] == 0
         np.testing.assert_allclose(table.pos, [0.0, 0.0, 0.0])
         assert table.matid[0] >= 0
-        assert model.light("preview_fill_light").type[0] == int(
-            mj.mjtLightType.mjLIGHT_DIRECTIONAL
-        )
+        mat = model.material("preview_ground_mat")
+        np.testing.assert_allclose(mat.texrepeat, [5.0, 5.0])
+        assert bool(mat.texuniform[0]) is True
+        assert mat.reflectance[0] == pytest.approx(0.2)
+        np.testing.assert_allclose(model.vis.headlight.diffuse, [0.6, 0.6, 0.6])
+        np.testing.assert_allclose(model.vis.headlight.ambient, [0.3, 0.3, 0.3])
+        np.testing.assert_allclose(model.vis.headlight.specular, [0.0, 0.0, 0.0])
+        np.testing.assert_allclose(model.vis.rgba.haze, [0.15, 0.25, 0.35, 1.0])
+        top = model.light("preview_top_light")
+        assert top.type[0] == int(mj.mjtLightType.mjLIGHT_POINT)
+        np.testing.assert_allclose(top.pos, [0.0, 0.0, 2.0])
+        direct = model.light("preview_dir_light")
+        assert direct.type[0] == int(mj.mjtLightType.mjLIGHT_DIRECTIONAL)
+        np.testing.assert_allclose(direct.pos, [0.0, 0.0, 1.5])
+        np.testing.assert_allclose(direct.dir, [0.0, 0.0, -1.0])
         assert mj.mj_name2id(model, mj.mjtObj.mjOBJ_TEXTURE, "preview_skybox") >= 0
         assert mj.mj_name2id(model, mj.mjtObj.mjOBJ_TEXTURE, "preview_ground_tex") >= 0
         # Visual stage must not alter dynamics or introduce contacts on RigidBodyModel.
