@@ -67,7 +67,7 @@ grep -E 'Max locked memory|Max realtime priority' /proc/$$/limits
 ```bash
 uv sync --locked --group dev
 uv run --no-sync python -c "import sys, franky; from importlib.metadata import version; print(sys.version, version('franky-control'), franky.__file__)"
-uv run --no-sync pytest
+uv run --no-sync pytest -m "" -ra
 uv run --no-sync franka-twin doctor
 ```
 
@@ -204,6 +204,8 @@ PY
 [move_joints_torque](../src/franka_twin/robot/client.py) 的设计默认值为过渡 4 s、停留 0.5 s、外环更新 5 ms、`compensate_coriolis=True`。这只说明当前实现，时长和 [safety.py](../src/franka_twin/robot/safety.py) 中的默认增益均未经本手册批准。200 Hz 的 Python 目标更新与 1 kHz C++ 力矩计算应分开记录。不能靠调低 `relative_dynamics_factor` 限制力矩跟踪器。
 
 ## 6. 逐段确认、采集与交接
+
+`collect` 的一次确认覆盖当前大阶段列出的所有子任务。输入大写 `RUN` 前核对完整列表，包括可能的回 Ready 动作和所有子轨迹。恢复会话时，`--resume` 会跳过已有的已完成子任务，请重新核对剩余动作。
 
 下表是每一段的放行单。批准仅对当前设备、配置、起点、计划和本次执行有效。未确认、超时或任一项变化时不启动。`--execute` 不能代替现场确认。
 

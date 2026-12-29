@@ -20,6 +20,8 @@
 
 ### 1.3 运行方式与典型结果
 
+优先运行 `.venv/bin/python experiments/handeye.py`。可直接在[实验脚本](../experiments/handeye.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
+
 ```bash
 uv run franka-twin sim2sim --suite m3 --output outputs/m3_offline_handeye
 uv run franka-twin handeye solve --session <session_dir> --output <out_dir>

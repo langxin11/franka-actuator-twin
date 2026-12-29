@@ -24,14 +24,14 @@
 可在仓库根目录离线运行以下检查与实验：
 
 ```bash
-uv run --locked --group dev pytest
-uv run --locked --group dev ruff check
-uv run --locked franka-twin doctor
-uv run --locked franka-twin collect --profile configs/dm4310_d435i.yaml
-uv run --locked franka-twin sim2sim --suite m1 --output outputs/m1_offline_experiment
-uv run --locked franka-twin sim2sim --suite m2 --output outputs/m2_offline_calibration
-uv run --locked franka-twin sim2sim --suite m3 --output outputs/m3_offline_handeye
+uv sync --locked --group dev
+source .venv/bin/activate
+python -m pytest -m "" -ra  # 验收时包含按需测试，日常用 python -m pytest
+ruff check
+python examples/check_panda.py
 ```
+
+如需保存图表和中间数据，请按需运行 [延迟](../experiments/latency.py)、[标定](../experiments/calibrate.py) 或 [手眼](../experiments/handeye.py) 脚本。
 
 目前 **M1–M4 离线工具链已全部就绪**，且两轮独立只读审查的 P0/P1 安全与数据完整性问题已全部闭环。详见 [M1 离线实验](m1-offline-experiment.md)、[M2 标定与评测](m2-calibration-and-eval.md) 与 [M3/M4 说明及真机过渡清单](m3-handeye-and-runtime.md)。
 

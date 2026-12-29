@@ -24,7 +24,8 @@ uv run --extra fci franka-twin collect --sim --host 127.0.0.1 \
 在首个终端按 Ctrl+C 退出。空闲、停止和重新连接均保留物理状态、滤波器、延迟队列和登记负载。要从初态开始新实验，请重启服务。端口被占用时启动失败，不会自动改用其他地址。运行下列回环测试前也需先停止服务。
 
 ```bash
-uv run --group dev --extra fci pytest tests/test_panda_server.py
+uv sync --group dev --extra fci
+.venv/bin/python -m pytest -m "" tests/test_panda_server.py
 ```
 
 ## 使用自己的模型

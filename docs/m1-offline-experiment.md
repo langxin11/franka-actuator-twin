@@ -81,7 +81,7 @@ $$
 
 ## 3. 运行方式与结果解读
 
-在仓库根目录执行：
+在仓库根目录运行 `.venv/bin/python experiments/latency.py`。可直接在[实验脚本](../experiments/latency.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
 
 ```bash
 uv run franka-twin sim2sim --output outputs/m1_offline_experiment

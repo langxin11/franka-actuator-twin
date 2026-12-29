@@ -42,7 +42,7 @@ $$
 
 ## 3. 运行方式与结果解读
 
-一键生成离线 M2 合成标定会话并运行完整辨识与 L1–L3 评测：
+运行 `.venv/bin/python experiments/calibrate.py` 生成合成会话，完成辨识与 L1–L3 评测。传入已有会话目录可跳过数据生成。可直接在[实验脚本](../experiments/calibrate.py)中调整参数，结果写入带时间戳的新目录。如需指定固定输出路径，可以使用下方命令。
 
 ```bash
 uv run franka-twin sim2sim --suite m2 --output outputs/m2_offline_calibration
@@ -54,7 +54,7 @@ uv run franka-twin sim2sim --suite m2 --output outputs/m2_offline_calibration
 uv run franka-twin calibrate --session <session_dir> --output <output_dir> --no-neural --full-inertia
 ```
 
-输出目录包含 `calibration_report.json`、`calibrated_params.json`（含 `armature`、`delay_steps`、负载与选中摩擦参数）、各模型 JSON 文件及两张双栏科研图：
+输出目录包含 `report.md`、`calibration_report.json`、`calibrated_params.json`（含 `armature`、`delay_steps`、负载与选中摩擦参数）、各模型 JSON 文件及两张双栏科研图：
 
 1. **`fig4_m2_payload_and_inertia`**：左侧比较留出姿态上零负载（`1.63 N·m`）、质心置零（`0.14 N·m`）与辨识负载（`0.001 N·m`）的重力残差；中间展示各轴残差（约 `0.4–1.4 mN·m`）；右侧对比 6 个质心惯量分量真值、先验与动态辨识结果（`wrist` 激励使 $\sigma_{\min}$ 提升 `6.61×`）。
 2. **`fig5_m2_friction_and_l1_l2_l3`**：左侧对比 M0–M4 在独立 `test_final` 上的分组 L1 力矩 RMSE；中间展示 100/500/1000 ms 开环端点 MAE（M0 `14.7°` → M3 `0.004°`）；右侧叠加 `test_final` 6 秒闭环回放的 J4 误差（M3 几乎贴零）。
