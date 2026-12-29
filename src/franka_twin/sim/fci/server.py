@@ -8,6 +8,7 @@ import select
 import socket
 import struct
 import time
+from collections.abc import Callable
 from threading import Event
 
 import numpy as np
@@ -87,12 +88,15 @@ class _Move(MoveCommand):
 class PandaServer(FrankaServer):
     """Reuse franky-sim TCP framing/dispatch, with a dedicated lockstep UDP transport."""
 
-    def __init__(self, plant: ActuatorPlant):
+    def __init__(
+        self, plant: ActuatorPlant, on_step: Callable[[ActuatorPlant], None] | None = None
+    ):
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             raise RuntimeError("The local FCI model library requires Linux x86-64")
         if plant.config.robot_model != "panda" or plant.config.dt != 0.001:
             raise ValueError("Panda Server 5 requires a 1 ms Panda plant")
         self.plant = plant
+        self.on_step = on_step
         self.library = build_client_library(plant.bare_rb.model)
         self.udp = None
         self.current_motion_id = None
@@ -200,6 +204,8 @@ class PandaServer(FrankaServer):
             self.stop_motion(MoveStatus.kInputErrorAborted)
         else:
             self.plant.step(command.tau_J_d)
+            if self.on_step is not None:
+                self.on_step(self.plant)
             if command.motion_generation_finished:
                 self.stop_motion(MoveStatus.kSuccess)
         # The idle branch of run() publishes the final state after a stop.

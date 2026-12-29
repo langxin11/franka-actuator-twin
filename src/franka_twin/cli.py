@@ -44,6 +44,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Simulate physical payload without initial FCI registration",
     )
     p_fci.add_argument("--q", type=float, nargs=7, help="Initial physical joint angles in rad")
+    p_fci.add_argument("--preview", action="store_true", help="Stream a read-only web preview.")
+    p_fci.add_argument("--preview-port", type=int, default=8766, help="Preferred web port (8766).")
+
+    preview = sub.add_parser("preview", help="Audit and replay joint targets offline in a browser.")
+    preview.add_argument("--profile", default="configs/dm4310_d435i.yaml")
+    source = preview.add_mutually_exclusive_group()
+    source.add_argument(
+        "--stages", nargs="+", default=["dwells", "fourier", "wrist"],
+        choices=["ready", "step", "dwells", "fourier", "wrist", "chirp", "all"],
+        help="Ordered collect stages (default: dwells fourier wrist).",
+    )
+    source.add_argument("--poses", help="Hand-eye poses_deg or poses_rad JSON/YAML file.")
+    preview.add_argument("--dwell-profile", help="Profile supplying dwell_poses_deg.")
+    preview.add_argument("--fourier-amplitude", type=float, default=0.25, help="Amplitude in rad.")
+    preview.add_argument("--velocity-scale", type=float, default=0.35)
+    preview.add_argument("--accel-scale", type=float, default=0.35)
+    preview.add_argument(
+        "--board-pos", metavar="X,Y,Z", help="Visual board centre in base coordinates (metres)."
+    )
+    preview.add_argument("--port", type=int, default=8765, help="Preferred web port (8765).")
+    preview.add_argument("--strict-port", action="store_true", help="Fail if the port is busy.")
+    preview.add_argument("--check-only", action="store_true", help="Audit without launching Studio.")
 
     p_doc = sub.add_parser(
         "doctor",
@@ -758,7 +780,7 @@ def _run_m2_summary(output: Path, delay: int, seed: int, no_plot: bool) -> None:
     _show_calibration(report, "M2 offline calibration")
 
 
-def _load_poses_file(path: str | Path) -> "object":
+def _load_poses_and_center(path: str | Path) -> tuple[object, object]:
     import json
 
     import numpy as np
@@ -768,13 +790,75 @@ def _load_poses_file(path: str | Path) -> "object":
     text = p.read_text(encoding="utf-8")
     raw = json.loads(text) if p.suffix.lower() == ".json" else yaml.safe_load(text)
     if isinstance(raw, dict):
+        center = raw.get("board_center_in_base_m")
         if "poses_rad" in raw:
-            return np.asarray(raw["poses_rad"], dtype=np.float64)
+            return np.asarray(raw["poses_rad"], dtype=np.float64), center
         if "poses_deg" in raw:
-            return np.deg2rad(np.asarray(raw["poses_deg"], dtype=np.float64))
+            return np.deg2rad(np.asarray(raw["poses_deg"], dtype=np.float64)), center
     raise ValueError(
         f"Poses file {p} must be JSON/YAML containing 'poses_deg' or 'poses_rad' (N x 7)."
     )
+
+
+def _cmd_preview(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from franka_twin.core import load_profile
+    from franka_twin.handeye import BoardSpec, board_spec_from_profile
+    from franka_twin.robot import ALL_CAMPAIGN_STAGES
+    from franka_twin.sim import (
+        RigidBodyModel,
+        audit_preview_segments,
+        build_collect_preview_segments,
+        build_handeye_preview_segments,
+        build_preview_spec,
+        print_clearance_table,
+        run_trajectory_web_preview,
+    )
+
+    profile = load_profile(args.profile)
+    scales = dict(velocity_scale=args.velocity_scale, accel_scale=args.accel_scale)
+    center = None
+    if args.poses:
+        poses, center = _load_poses_and_center(args.poses)
+        # Match automated capture's move duration, including the final return to ready.
+        segments = build_handeye_preview_segments(profile, poses, transition_s=3.5)
+    else:
+        segments = build_collect_preview_segments(
+            profile,
+            stages=ALL_CAMPAIGN_STAGES if "all" in args.stages else args.stages,
+            dwell_profile=load_profile(args.dwell_profile) if args.dwell_profile else None,
+            fourier_amplitude_rad=args.fourier_amplitude,
+            **scales,
+        )
+
+    board_spec = None
+    if args.board_pos is not None:
+        center = args.board_pos.split(",")
+    if center is not None:
+        xyz = np.asarray(center, dtype=float)
+        if xyz.shape != (3,) or not np.isfinite(xyz).all():
+            raise ValueError("Expected a finite --board-pos x,y,z in metres")
+        board = board_spec_from_profile(profile) if profile.raw.get("handeye") else BoardSpec()
+        transform = np.eye(4)
+        transform[:3, 3] = xyz
+        board_spec = dict(
+            squares_x=board.squares_x, squares_y=board.squares_y,
+            square_length_m=board.square_length_m, T_base_board=transform,
+        )
+        print(f"Visual board at {xyz.tolist()} m (excluded from collision checks).")
+
+    rb = RigidBodyModel(
+        profile.robot_model, tool_collision_box_m=profile.raw.get("fallback_collision_box_m")
+    )
+    reports = audit_preview_segments(rb, segments, **scales)
+    passed = print_clearance_table(reports, label=profile.name)
+    if not args.check_only:
+        spec = build_preview_spec(profile, board_spec=board_spec)
+        run_trajectory_web_preview(
+            spec, segments, reports, port=args.port, strict_port=args.strict_port
+        )
+    return 0 if passed else 1
 
 
 def _cmd_handeye(
@@ -889,7 +973,7 @@ def _cmd_handeye(
                 save_images=save_images,
             )
         else:
-            poses_rad = _load_poses_file(poses_path)  # type: ignore[arg-type]
+            poses_rad, _ = _load_poses_and_center(poses_path)  # type: ignore[arg-type]
             sess = run_automated_handeye_capture(
                 client,
                 camera,
@@ -1022,6 +1106,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     configure_logging(verbose=args.verbose)
     logger.debug("Running %s", args.command)
+    if args.command == "preview":
+        try:
+            return _cmd_preview(args)
+        except KeyboardInterrupt:
+            return 0
+        except (ValueError, OSError, RuntimeError, ImportError) as exc:
+            logger.error("Preview failed: %s", exc)
+            return 2
     if args.command == "panda-server":
         from franka_twin.sim.fci.model import panda_config
         from franka_twin.sim.plant import ActuatorPlant
@@ -1033,7 +1125,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             config = panda_config(args.mjcf, args.params, register_payload=not args.unregistered)
             plant = ActuatorPlant(config, initial_q=args.q)
-            PandaServer(plant).run()
+            if args.preview:
+                from franka_twin.sim import live_plant_preview
+
+                with live_plant_preview(plant, port=args.preview_port) as observe:
+                    PandaServer(plant, on_step=observe).run()
+            else:
+                PandaServer(plant).run()
         except KeyboardInterrupt:
             return 0
         except (ValueError, OSError, RuntimeError, TypeError) as exc:
