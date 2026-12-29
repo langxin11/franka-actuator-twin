@@ -1,12 +1,13 @@
 """Offline trajectory audits and optional, one-way MuJoCo Studio previews."""
 
 import errno
+import importlib
 import logging
 import socket
 import subprocess
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address
@@ -31,6 +32,7 @@ from franka_twin.robot.excite import (
     build_fourier_trajectory,
     build_safe_step_profile,
     quintic_blend,
+    validate_joint_trajectory,
 )
 from franka_twin.robot.safety import get_joint_limits, get_kinematic_limits
 from franka_twin.sim.dynamics import RigidBodyModel, _rigid_body_spec
@@ -175,6 +177,42 @@ def _margin_deg(q, lower, upper) -> float:
     return float(np.rad2deg(np.minimum(q - lower, upper - q).min()))
 
 
+def _state_templates(
+    model: mj.MjModel, tool_qpos: Mapping[str, float] | None
+) -> tuple[np.ndarray, np.ndarray]:
+    # Preserve MJCF reference positions, including quaternions, for unspecified joints.
+    qpos = model.qpos0.copy()
+    for name, value in (tool_qpos or {}).items():
+        j = mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, name)
+        if j < 7 or int(model.jnt_type[j]) not in (
+            mj.mjtJoint.mjJNT_HINGE,
+            mj.mjtJoint.mjJNT_SLIDE,
+        ):
+            raise ValueError(f"Expected a scalar tool joint, got {name!r}")
+        if not np.isfinite(value):
+            raise ValueError(f"Non-finite position for {name!r}")
+        qpos[model.jnt_qposadr[j]] = value
+    return qpos, np.zeros(model.nv)
+
+
+def _scene_collision_checker(model: mj.MjModel, tool_qpos: Mapping[str, float] | None):
+    data = mj.MjData(model)
+    data.qpos[:], data.qvel[:] = _state_templates(model, tool_qpos)
+
+    def check(q):
+        # Position-only forward passes leave the static tool coordinates intact.
+        data.qpos[:7] = q
+        mj.mj_fwdPosition(model, data)
+        contacts = []
+        for contact in data.contact:
+            if contact.dist <= 0:
+                a, b = model.geom_bodyid[contact.geom]
+                contacts.append((model.body(a).name, model.body(b).name, contact.dist))
+        return bool(contacts), contacts
+
+    return check
+
+
 def audit_preview_segments(
     rb: RigidBodyModel,
     segments: Sequence[PreviewSegment],
@@ -182,28 +220,45 @@ def audit_preview_segments(
     velocity_scale: float = 0.35,
     accel_scale: float = 0.35,
     margin_rad: float = 0.02,
+    collision_model: mj.MjModel | None = None,
+    tool_qpos: Mapping[str, float] | None = None,
 ) -> list[ClearanceReport]:
     """Run campaign preflight at every sample, counting frames rather than contact pairs."""
     if not (0 < velocity_scale <= 1 and 0 < accel_scale <= 1):
         raise ValueError("velocity_scale and accel_scale must lie in (0, 1]")
     lower, upper = get_joint_limits(rb.robot_model)
     vel, acc = get_kinematic_limits(rb.robot_model)
+    check_collision = (
+        rb.check_self_collision
+        if collision_model is None
+        else _scene_collision_checker(collision_model, tool_qpos)
+    )
     reports = []
     for seg in segments:
-        ok, issues = rb.check_trajectory_safety(
+        ok, issues = validate_joint_trajectory(
             seg.q,
             seg.dq,
-            seg.ddq,
-            stride=1,
+            model=rb.robot_model,
             margin_rad=margin_rad,
-            max_vel=velocity_scale * vel,
-            max_acc=accel_scale * acc,
+            max_vel_rad_s=velocity_scale * vel,
         )
-        # The normal preflight exits at the first violation (possibly before collision
-        # checking). A passing preflight already established zero contacts throughout.
+        if ok:
+            if seg.ddq.shape != seg.q.shape or not np.isfinite(seg.ddq).all():
+                issues.append("ddq_traj must be finite and match q_traj")
+            elif len(violations := np.argwhere(np.abs(seg.ddq) > accel_scale * acc)):
+                i, j = violations[0]
+                issues.append(f"J{j + 1} acceleration limit at sample {i}")
+        # Count every colliding frame even when a kinematic limit already failed.
         hits = 0
-        if not ok:
-            hits = sum(rb.check_self_collision(q)[0] for q in seg.q if np.isfinite(q).all())
+        for i, q in enumerate(seg.q):
+            if not np.isfinite(q).all():
+                continue
+            hit, contacts = check_collision(q)
+            if hit:
+                hits += 1
+                if not issues:
+                    a, b, dist = min(contacts, key=lambda pair: pair[2])
+                    issues.append(f"Self-collision at sample {i}: {a} / {b}, dist={dist:.6g} m")
         reports.append(
             ClearanceReport(
                 segment_name=seg.name,
@@ -213,7 +268,7 @@ def audit_preview_segments(
                 min_limit_margin_deg=_margin_deg(seg.q, lower, upper),
                 max_speed_rad_s=float(np.abs(seg.dq).max()),
                 max_accel_rad_s2=float(np.abs(seg.ddq).max()),
-                passed=ok,
+                passed=not issues,
                 issues=tuple(issues),
             )
         )
@@ -514,14 +569,87 @@ def _add_preview_stage(spec: mj.MjSpec) -> None:
     )
 
 
-def build_preview_spec(profile: RobotProfile, *, board_spec: dict | None = None) -> mj.MjSpec:
-    """Share the audit geometry, highlighting the tool envelope in translucent blue."""
-    box = profile.raw.get("fallback_collision_box_m")
-    spec = _rigid_body_spec(profile.robot_model, None, box)
-    if box is not None:
+_GRIPPER_PACKAGE = "adaptive_tactile_gripper_description"
+
+
+def _mount_tool(spec: mj.MjSpec, tool: mj.MjSpec, profile: RobotProfile) -> None:
+    # The arm builder has already removed the seven-axis home keyframe.
+    link6, link7 = (joint.parent for joint in spec.joints[-2:])
+    half_yaw = np.deg2rad(float(profile.raw.get("flange_yaw_deg", 0.0))) / 2
+    flange = link7.add_frame(
+        pos=[0.0, 0.0, float(profile.raw.get("flange_z_offset_m", 0.107))],
+        quat=[np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)],
+    )
+    # Tool keyframes can still include the floating base coordinates.
+    for key in tool.keys:
+        tool.delete(key)
+    roots = set()
+    for i, body in enumerate(tool.worldbody.bodies):
+        for joint in body.joints:
+            if joint.type == mj.mjtJoint.mjJNT_FREE:
+                tool.delete(joint)
+        if not body.name:
+            name = f"root_{i}"
+            while tool.body(name) is not None:
+                name += "_"
+            body.name = name
+        roots.add(body.name)
+    if tool.body("cam_camera_assembly") is not None:
+        roots.add("cam_camera_assembly")
+    spec.attach(tool, prefix="tool/", frame=flange)
+    for name in sorted(roots):
+        for link in (link7, link6):
+            spec.add_exclude(bodyname1=link.name, bodyname2=f"tool/{name}")
+
+
+def build_preview_scene(
+    profile: RobotProfile, *, board_spec: dict | None = None, tool_mjcf: str | Path | None = None
+) -> tuple[mj.MjSpec, dict[str, float], str]:
+    """Resolve geometry and static tool coordinates once for both audit and playback."""
+    raw = profile.raw
+    box = raw.get("fallback_collision_box_m")
+    mode = "box" if box is not None else "bare"
+    tool = None
+    tool_qpos = {}
+    if tool_mjcf is not None:
+        tool = mj.MjSpec.from_file(str(tool_mjcf))
+        mode = "custom"
+    elif raw.get("companion_repo") == _GRIPPER_PACKAGE:
+        try:
+            pkg = importlib.import_module(_GRIPPER_PACKAGE)
+        except ImportError:
+            if box is not None:
+                mode = "fallback"
+        else:
+            tool = pkg.build_gripper_spec(
+                left_sensor=raw.get("left_sensor"),
+                right_sensor=raw.get("right_sensor"),
+                with_camera=raw.get("with_camera", False),
+                fixed_base=True,
+            )
+            positions = pkg.get_joint_positions(float(raw.get("reference_opening_rad", 0.0)))
+            tool_qpos = {f"tool/{name}": float(value) for name, value in positions.items()}
+            mode = "gripper"
+
+    spec = _rigid_body_spec(profile.robot_model, None, box if tool is None else None)
+    if tool is not None:
+        _mount_tool(spec, tool, profile)
+    elif box is not None:
         spec.geom("tool_box").rgba = [0.13, 0.58, 0.93, 0.48]
     _add_preview_stage(spec)
-    return spec if board_spec is None else add_visual_board_to_spec(spec, **board_spec)
+    if board_spec is not None:
+        spec = add_visual_board_to_spec(spec, **board_spec)
+    return spec, tool_qpos, mode
+
+
+def build_preview_spec(
+    profile: RobotProfile, *, board_spec: dict | None = None, tool_mjcf: str | Path | None = None
+) -> mj.MjSpec:
+    """Build the preview geometry. Use build_preview_scene for static joint positions."""
+    spec, _, mode = build_preview_scene(profile, board_spec=board_spec, tool_mjcf=tool_mjcf)
+    if mode == "fallback":
+        logger.info("Using fallback_collision_box_m. Install [gripper] for the detailed mesh.")
+    return spec
 
 
 @contextmanager
@@ -534,6 +662,7 @@ def _web_viewer(model, port, strict_port, title, plugins=()):
     class Scene(plugin.ViewerPlugin):
         @messages.handler
         def on_model(self, event: messages.PostModelEvent) -> None:
+            self.viewer.vis_options.geomgroup[3] = 0
             camera = self.viewer.camera
             # Frame the arm to the right of the playback panel, centred for the observer.
             camera.lookat[:] = [-0.10, -0.22, 0.4] if plugins else [0.22, 0, 0.4]
@@ -552,13 +681,14 @@ def _web_viewer(model, port, strict_port, title, plugins=()):
 
 
 def run_trajectory_web_preview(
-    spec: mj.MjSpec,
+    spec: mj.MjSpec | mj.MjModel,
     segments: Sequence[PreviewSegment],
     reports: Sequence[ClearanceReport],
     *,
     port: int = 8765,
     strict_port: bool = False,
     title: str = "Franka Trajectory Preview",
+    tool_qpos: Mapping[str, float] | None = None,
 ) -> None:
     """Play on the viewer's private model and data. No dynamics are stepped."""
     from mujoco.studio import messages, plugin
@@ -569,7 +699,16 @@ def run_trajectory_web_preview(
         raise ValueError("Expected a clearance report for each preview segment")
     names = [seg.name for seg in segments]
     speeds = (0.25, 0.5, 1, 2, 4)
-    lower, upper = get_joint_limits("fr3" if "fr3" in spec.modelname.lower() else "panda")
+    model = spec.compile() if isinstance(spec, mj.MjSpec) else spec
+    link7 = model.body(model.jnt_bodyid[6]).name
+    lower, upper = get_joint_limits("fr3" if link7 == "fr3_link7" else "panda")
+    qpos_template, qvel_template = _state_templates(model, tool_qpos)
+
+    def show_frame(model, data, seg, i):
+        data.time = seg.t[i]
+        data.qpos[:7], data.qvel[:7] = seg.q[i], seg.dq[i]
+        data.qpos[7:], data.qvel[7:] = qpos_template[7:], qvel_template[7:]
+        mj.mj_forward(model, data)
 
     class Playback(plugin.ViewerPlugin):
         index = 0
@@ -581,8 +720,7 @@ def run_trajectory_web_preview(
 
         @messages.handler
         def on_model(self, event: messages.PostModelEvent) -> None:
-            event.data.qpos[:] = segments[0].q[0]
-            mj.mj_forward(event.model, event.data)
+            show_frame(event.model, event.data, segments[0], 0)
 
         def controls(self, seg, duration):
             gui.SetNextItemWidth(-1)
@@ -666,16 +804,13 @@ def run_trajectory_web_preview(
                 if visible:
                     seg = self.controls(seg, duration)
                 i = min(int(np.searchsorted(seg.t, seg.t[0] + self.elapsed)), len(seg.t) - 1)
-                data = self.viewer.data
-                data.time = seg.t[i]
-                data.qpos[:], data.qvel[:] = seg.q[i], seg.dq[i]
-                mj.mj_forward(self.viewer.model, data)
+                show_frame(self.viewer.model, self.viewer.data, seg, i)
                 if visible:
                     self.telemetry(seg, i)
             finally:
                 gui.End()
 
-    with _web_viewer(spec.compile(), port, strict_port, title, [Playback()]) as handle:
+    with _web_viewer(model, port, strict_port, title, [Playback()]) as handle:
         while handle.is_running():
             time.sleep(0.1)
 

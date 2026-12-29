@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 fci = ["franky-sim"]
+gripper = ["adaptive-tactile-gripper-description"]
 neural = [
     "torch>=2.4",
 ]
@@ -58,6 +59,7 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.sources]
+adaptive-tactile-gripper-description = { git = "https://github.com/langxin11/adaptive_tactile_gripper_description.git" }
 franky-sim = { url = "https://github.com/TimSchneider42/franky-sim/archive/3b2423f0580432dc291daaf4cd86bcd31c71b7de.zip" }
 franky-control = { index = "franky-server-5" }
 torch = { index = "pytorch-cpu" }

@@ -50,6 +50,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     preview = sub.add_parser("preview", help="Audit and replay joint targets offline in a browser.")
     preview.add_argument("--profile", default="configs/dm4310_d435i.yaml")
+    preview.add_argument(
+        "--tool-mjcf", type=Path, metavar="XML",
+        help="Mount this tool MJCF at the flange in place of the profile tool.",
+    )
     source = preview.add_mutually_exclusive_group()
     source.add_argument(
         "--stages", nargs="+", default=["dwells", "fourier", "wrist"],
@@ -962,7 +966,7 @@ def _cmd_preview(args: argparse.Namespace) -> int:
         audit_preview_segments,
         build_collect_preview_segments,
         build_handeye_preview_segments,
-        build_preview_spec,
+        build_preview_scene,
         print_clearance_table,
         run_trajectory_web_preview,
     )
@@ -999,15 +1003,24 @@ def _cmd_preview(args: argparse.Namespace) -> int:
         )
         print(f"Visual board at {xyz.tolist()} m (excluded from collision checks).")
 
-    rb = RigidBodyModel(
-        profile.robot_model, tool_collision_box_m=profile.raw.get("fallback_collision_box_m")
+    spec, tool_qpos, mode = build_preview_scene(
+        profile, board_spec=board_spec, tool_mjcf=args.tool_mjcf
     )
-    reports = audit_preview_segments(rb, segments, **scales)
+    if mode == "fallback":
+        print("Using fallback_collision_box_m. Install [gripper] for the detailed mesh.")
+    model = spec.compile()
+    reports = audit_preview_segments(
+        RigidBodyModel(profile.robot_model),
+        segments,
+        collision_model=model,
+        tool_qpos=tool_qpos,
+        **scales,
+    )
     passed = print_clearance_table(reports, label=profile.name)
     if not args.check_only:
-        spec = build_preview_spec(profile, board_spec=board_spec)
         run_trajectory_web_preview(
-            spec, segments, reports, port=args.port, strict_port=args.strict_port
+            model, segments, reports, port=args.port, strict_port=args.strict_port,
+            tool_qpos=tool_qpos,
         )
     return 0 if passed else 1
 

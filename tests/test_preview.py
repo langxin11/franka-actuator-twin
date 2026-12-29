@@ -1,5 +1,6 @@
 """Offline checks for the preview command, including a deliberately slow viewer."""
 
+import importlib.util
 import io
 import socket
 import sys
@@ -7,6 +8,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import mujoco as mj
 import numpy as np
@@ -25,6 +27,7 @@ from franka_twin.sim import (
     audit_preview_segments,
     build_collect_preview_segments,
     build_handeye_preview_segments,
+    build_preview_scene,
     build_preview_spec,
     discover_host_ipv4s,
     find_free_port,
@@ -32,10 +35,12 @@ from franka_twin.sim import (
     preview,
     print_clearance_table,
     print_viewer_banner,
+    run_trajectory_web_preview,
 )
 
 PROFILE = "configs/dm4310_d435i.yaml"
 POSES = "configs/handeye_auto_poses.yaml"
+GRIPPER = "adaptive_tactile_gripper_description"
 
 
 @pytest.fixture(scope="module")
@@ -108,7 +113,8 @@ def test_discover_without_ip(monkeypatch):
     assert discover_host_ipv4s() == []
 
 
-def test_visual_board_and_tool(profile):
+def test_visual_board_and_tool(profile, monkeypatch):
+    monkeypatch.setitem(sys.modules, GRIPPER, None)
     pose = np.eye(4)
     pose[:3, 3] = [0.5, 0.1, 0.01]
     pose[:2, :2] = [[0, -1], [1, 0]]
@@ -129,6 +135,17 @@ def test_visual_board_and_tool(profile):
     np.testing.assert_allclose(rot.reshape(3, 3), pose[:3, :3], atol=1e-14)
     for name in ("panda", "fr3"):
         spec = build_preview_spec(replace(profile, robot_model=name), board_spec=kwargs)
+        sky = spec.texture("preview_skybox")
+        assert sky.type == mj.mjtTexture.mjTEXTURE_SKYBOX
+        assert sky.builtin == mj.mjtBuiltin.mjBUILTIN_GRADIENT
+        np.testing.assert_allclose(sky.rgb1, [0.3, 0.5, 0.7])
+        np.testing.assert_allclose(sky.rgb2, [0, 0, 0])
+        floor = spec.texture("preview_ground_tex")
+        assert floor.builtin == mj.mjtBuiltin.mjBUILTIN_CHECKER
+        assert floor.mark == mj.mjtMark.mjMARK_EDGE
+        np.testing.assert_allclose(floor.rgb1, [0.2, 0.3, 0.4])
+        np.testing.assert_allclose(floor.rgb2, [0.1, 0.2, 0.3])
+        np.testing.assert_allclose(floor.markrgb, [0.8, 0.8, 0.8])
         model = spec.compile()
         assert model.nq == 7
         np.testing.assert_allclose(model.geom("tool_box").size, [0.07, 0.06, 0.09])
@@ -160,10 +177,184 @@ def test_visual_board_and_tool(profile):
         data = mj.MjData(model)
         data.qpos[:] = profile.ready_rad
         mj.mj_forward(model, data)
-        assert all(
-            c.geom1 != table.id and c.geom2 != table.id for c in data.contact
-        )
+        assert all(c.geom1 != table.id and c.geom2 != table.id for c in data.contact)
     assert build_preview_spec(load_profile("configs/bare.yaml")).geom("tool_box") is None
+
+
+def test_missing_gripper_fallback(profile, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, GRIPPER, None)
+    model = build_preview_spec(profile).compile()
+    box = model.geom("tool_box")
+    np.testing.assert_allclose(box.size * 2, profile.raw["fallback_collision_box_m"])
+    np.testing.assert_allclose(box.rgba, [0.13, 0.58, 0.93, 0.48])
+    assert cli.main(["preview", "--profile", PROFILE, "--stages", "ready", "--check-only"]) == 0
+    output = capsys.readouterr().out
+    assert "fallback_collision_box_m" in output and "[gripper]" in output
+
+
+def test_custom_tool_mjcf(profile, monkeypatch, tmp_path, capsys):
+    # An explicit file takes precedence even if the companion package is present.
+    monkeypatch.setitem(sys.modules, GRIPPER, SimpleNamespace())
+    xml = tmp_path / "probe.xml"
+    xml.write_text("""
+        <mujoco>
+          <worldbody>
+            <body name="probe">
+              <freejoint/>
+              <geom name="visual" type="box" size=".01 .01 .02" contype="0" conaffinity="0"/>
+              <geom name="shell" type="box" size=".01 .01 .02" group="3"/>
+              <body name="tip" pos="0 0 .04">
+                <joint name="pivot" type="hinge"/>
+                <geom size=".01"/>
+              </body>
+            </body>
+            <body name="bracket" pos=".04 0 0"><geom size=".005"/></body>
+          </worldbody>
+        </mujoco>
+    """)
+    spec = build_preview_spec(profile, tool_mjcf=xml)
+    assert spec.geom("tool_box") is None
+    assert spec.geom("tool/visual").contype == 0
+    assert spec.geom("tool/shell").group == 3
+    excludes = {(e.bodyname1, e.bodyname2) for e in spec.excludes}
+    for root in ("tool/probe", "tool/bracket"):
+        assert {("link7", root), ("link6", root)} <= excludes
+    model = spec.compile()
+    assert model.nq == 8 and model.joint("tool/pivot").id == 7
+    assert model.body("tool/probe").parentid[0] == model.body("link7").id
+    segments = build_collect_preview_segments(profile, stages=("ready",))
+    (report,) = audit_preview_segments(RigidBodyModel(), segments, collision_model=model)
+    assert report.passed and report.collision_frames == 0
+    args = ["preview", "--profile", PROFILE, "--tool-mjcf", str(xml), "--stages", "ready"]
+    assert cli.main([*args, "--check-only"]) == 0
+    assert "fallback_collision_box_m" not in capsys.readouterr().out
+    # A long probe reaching back into the arm must also fail in check-only mode.
+    xml.write_text(
+        xml.read_text().replace(
+            'name="shell" type="box" size=".01 .01 .02"', 'name="shell" type="box" size=".1 .1 .6"'
+        )
+    )
+    assert cli.main([*args, "--check-only"]) == 1
+    assert "tool/probe" in capsys.readouterr().out
+
+
+@pytest.fixture
+def gripper_scene(profile, monkeypatch):
+    tool = mj.MjSpec.from_string("""
+        <mujoco><worldbody>
+          <body name="base">
+            <geom size=".01"/>
+            <body name="cam_camera_assembly" pos=".04 0 0"><geom size=".01"/></body>
+            <body name="finger" pos="0 0 .08">
+              <joint name="gripper_drive" type="slide" axis="0 0 1"/>
+              <geom size=".005"/>
+            </body>
+          </body>
+        </worldbody></mujoco>
+    """)
+    pkg = SimpleNamespace(
+        build_gripper_spec=Mock(return_value=tool),
+        get_joint_positions=Mock(return_value={"gripper_drive": 0.03}),
+    )
+    monkeypatch.setitem(sys.modules, GRIPPER, pkg)
+    spec, qpos, mode = build_preview_scene(profile)
+    pkg.build_gripper_spec.assert_called_once_with(
+        left_sensor="pts_2_0", right_sensor="pts_2_0", with_camera=True, fixed_base=True
+    )
+    pkg.get_joint_positions.assert_called_once_with(profile.raw["reference_opening_rad"])
+    assert mode == "gripper" and qpos == {"tool/gripper_drive": 0.03}
+    return spec, qpos
+
+
+def test_gripper_mount_and_collision_pose(profile, gripper_scene):
+    spec, qpos = gripper_scene
+    assert spec.geom("tool_box") is None
+    excludes = {(e.bodyname1, e.bodyname2) for e in spec.excludes}
+    for name in ("tool/base", "tool/cam_camera_assembly"):
+        assert {("link7", name), ("link6", name)} <= excludes
+    rb = RigidBodyModel()
+    # A small obstacle intersects the extended finger only at the ready pose.
+    flange = rb.flange_pose(profile.ready_rad)
+    target = flange[:3, 3] + 0.11 * flange[:3, 2]
+    spec.worldbody.add_geom(type=mj.mjtGeom.mjGEOM_SPHERE, pos=target, size=[0.005, 0, 0])
+    model = spec.compile()
+    base = model.body("tool/base")
+    assert base.parentid[0] == model.body("link7").id
+    np.testing.assert_allclose(base.pos, [0, 0, profile.raw["flange_z_offset_m"]])
+    half = np.deg2rad(profile.raw["flange_yaw_deg"]) / 2
+    np.testing.assert_allclose(base.quat, [np.cos(half), 0, 0, np.sin(half)])
+    q = np.tile(profile.ready_rad, (4, 1))
+    q[[0, 2], 0] += 0.2
+    seg = PreviewSegment("probe", "test", np.arange(4), q, np.zeros_like(q), np.zeros_like(q))
+    (clear,) = audit_preview_segments(rb, [seg], collision_model=model)
+    assert clear.passed
+    (hit,) = audit_preview_segments(rb, [seg], collision_model=model, tool_qpos=qpos)
+    assert not hit.passed and hit.collision_frames == 2
+    assert "sample 1" in hit.issues[0] and "tool/finger" in hit.issues[0]
+    seg.ddq[0, 6] = 100
+    (failed,) = audit_preview_segments(rb, [seg], collision_model=model, tool_qpos=qpos)
+    assert "J7 acceleration" in failed.issues[0] and failed.collision_frames == 2
+
+
+def test_gripper_playback(profile, gripper_scene, monkeypatch):
+    spec, qpos = gripper_scene
+    (seg,) = build_collect_preview_segments(profile, stages=("ready",))
+    seg.dq[0, 0] = 0.1
+    seg.q[1, 0] = 0.01
+    viewer = SimpleNamespace(camera=mj.MjvCamera(), vis_options=mj.MjvOption())
+    viewer.vis_options.geomgroup[3] = 1
+
+    def launch(config, plugins):
+        scene, playback = plugins
+
+        def load(model):
+            viewer.model, viewer.data = model, mj.MjData(model)
+            scene.viewer = playback.viewer = viewer
+            scene.on_model(viewer)
+            playback.on_model(viewer)
+            assert viewer.vis_options.geomgroup[3] == 0
+            np.testing.assert_allclose(viewer.data.qpos, np.r_[seg.q[0], 0.03])
+            np.testing.assert_allclose(viewer.data.qvel, np.r_[seg.dq[0], 0])
+            viewer.data.qpos[7], viewer.data.qvel[7] = 1, 2
+            playback.elapsed = seg.t[1]
+            playback.draw(None)
+            np.testing.assert_allclose(viewer.data.qpos, np.r_[seg.q[1], 0.03])
+            np.testing.assert_allclose(viewer.data.qvel, np.r_[seg.dq[1], 0])
+
+        return nullcontext(SimpleNamespace(set_model=load, is_running=lambda: False))
+
+    studio = SimpleNamespace(
+        messages=SimpleNamespace(handler=lambda f: f, PostModelEvent=object, BuildGuiEvent=object),
+        plugin=SimpleNamespace(ViewerPlugin=object),
+        viewer_protocol=SimpleNamespace(ViewerConfig=SimpleNamespace),
+        launch_web=SimpleNamespace(launch=launch),
+    )
+    gui = Mock()
+    gui.Begin.return_value = (False, False)
+    monkeypatch.setitem(sys.modules, "mujoco.studio", studio)
+    monkeypatch.setitem(sys.modules, "mujoco.studio.dear_imgui", SimpleNamespace(dear_imgui=gui))
+    monkeypatch.setitem(sys.modules, "mujoco.studio.implot", SimpleNamespace(implot=None))
+    monkeypatch.setattr(preview, "find_free_port", Mock(return_value=8765))
+    monkeypatch.setattr(preview, "print_viewer_banner", Mock())
+    reports = audit_preview_segments(
+        RigidBodyModel(), [seg], collision_model=spec.compile(), tool_qpos=qpos
+    )
+    run_trajectory_web_preview(spec, [seg], reports, tool_qpos=qpos)
+    assert viewer.vis_options.geomgroup[3] == 0
+
+
+@pytest.mark.skipif(importlib.util.find_spec(GRIPPER) is None, reason="optional [gripper] extra")
+def test_real_gripper(profile):
+    spec, qpos, mode = build_preview_scene(profile)
+    assert mode == "gripper" and spec.geom("tool_box") is None
+    model = spec.compile()
+    assert model.nq > 7 and "tool/gripper_drive" in qpos
+    assert model.body("tool/base").parentid[0] == model.body("link7").id
+    segments = build_collect_preview_segments(profile, stages=("ready",))
+    (report,) = audit_preview_segments(
+        RigidBodyModel(), segments, collision_model=model, tool_qpos=qpos
+    )
+    assert report.passed and report.collision_frames == 0
 
 
 def test_collect_stage_order_and_holds(profile):

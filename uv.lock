@@ -7,6 +7,18 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "adaptive-tactile-gripper-description"
+version = "0.4.0"
+source = { git = "https://github.com/langxin11/adaptive_tactile_gripper_description.git#62b3b2bbedfc719f120e7f67598d8c86404e98a8" }
+dependencies = [
+    { name = "matplotlib" },
+    { name = "mujoco" },
+    { name = "numpy" },
+    { name = "pillow" },
+    { name = "pyyaml" },
+]
+
+[[package]]
 name = "cmeel"
 version = "0.62.0"
 source = { registry = "https://pypi.org/simple" }
@@ -291,6 +303,9 @@ all = [
 fci = [
     { name = "franky-sim" },
 ]
+gripper = [
+    { name = "adaptive-tactile-gripper-description" },
+]
 handeye = [
     { name = "opencv-contrib-python" },
     { name = "pyrealsense2" },
@@ -308,6 +323,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "adaptive-tactile-gripper-description", marker = "extra == 'gripper'", git = "https://github.com/langxin11/adaptive_tactile_gripper_description.git" },
     { name = "franka-actuator-twin", extras = ["neural", "handeye"], marker = "extra == 'all'" },
     { name = "franky-control", specifier = ">=2.1.0", index = "https://timschneider42.github.io/franky/whl/by-robot-server-version/5/" },
     { name = "franky-sim", marker = "extra == 'fci'", url = "https://github.com/TimSchneider42/franky-sim/archive/3b2423f0580432dc291daaf4cd86bcd31c71b7de.zip" },
@@ -323,7 +339,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.13" },
     { name = "torch", marker = "extra == 'neural'", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },
 ]
-provides-extras = ["fci", "neural", "handeye", "all"]
+provides-extras = ["fci", "gripper", "neural", "handeye", "all"]
 
 [package.metadata.requires-dev]
 dev = [
