@@ -57,3 +57,30 @@ def test_replay_uses_recorded_limit_and_preserves_default():
     assert _controller_from_run_meta(run, "panda").max_delta_tau == 10.0
     run.meta["max_delta_tau"] = 0.75
     assert _controller_from_run_meta(run, "panda").max_delta_tau == 0.75
+
+
+def test_calibration_markdown_formats_steps_multi_summary():
+    from franka_twin.sim.report import render_calibration_report_md
+
+    md = render_calibration_report_md(
+        {
+            "session_dir": "outputs/demo",
+            "robot_model": "panda",
+            "selected_model": "M2",
+            "delay_steps": 3,
+            "latency": {
+                "steps_multi": {
+                    "recommended_delay_steps": 3,
+                    "valid_count": 14,
+                    "total_count": 14,
+                },
+                "step": {"delay_steps": 3, "valid_count": 14, "total_count": 14},
+            },
+            "val_select": {},
+            "test_final": {},
+            "warnings": [],
+            "figures": [],
+        }
+    )
+    assert "`steps_multi` · 3 ticks (14/14 valid)" in md
+    assert "— ticks" not in md

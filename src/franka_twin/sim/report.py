@@ -279,8 +279,13 @@ def render_calibration_report_md(cal_report: dict[str, Any]) -> str:
         "",
     ]
     for method, result in r.get("latency", {}).items():
-        lag = result.get("delay_steps", result.get("best_lag"))
+        lag = result.get(
+            "delay_steps",
+            result.get("best_lag", result.get("recommended_delay_steps")),
+        )
         detail = f"{_number(lag)} ticks"
+        if "valid_count" in result and "total_count" in result:
+            detail += f" ({result['valid_count']}/{result['total_count']} valid)"
         if result.get("is_ambiguous"):
             detail += " (ambiguous)"
         if result.get("error"):
