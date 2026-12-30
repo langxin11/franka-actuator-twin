@@ -112,7 +112,7 @@ Panda 已完成 M1–M4 实机实验。完整数据、指标定义和复算命�
 |---|---|---|
 | M1 | 裸臂与带载采集，七轴正负阶跃 14/14 有效，聚合传输延迟 3 拍 | `real_bare_session`、`real_final_loaded_session` |
 | M2 | 双向配对负载与 6D 惯量拒收检查，两组 M0–M5 均选中 M2。冻结裸臂模型后完成跨负载终测及 `export-load` | `real_final_bare_cal`、`real_final_paired_cal`、`real_final_cross_eval`、`real_export_load` |
-| M3 | 18 帧手眼 BA 留出验证，重力与视觉融合 J2–J6 零偏 | `real_final_handeye`、`real_joint_offset` |
+| M3 | 最终装夹 18 帧手眼留出验证，联合 BA 使评分 RMS 降低 76.1%。跨拆装 J2–J6 融合零偏符号一致，最大绝对差 0.049° | `real_handeye_final`、`real_handeye_final_solve`、`real_joint_offset_final` |
 | M4 | 四组纯力矩闭环消融，完整补偿相对基线的七轴与法兰 RMSE 分别降低 39.8% 和 70.0%，参考时序未验证，得分仅供诊断 | `real_ablation_050` |
 
 ### 4.1 激励轨迹幅值诊断与重采建议

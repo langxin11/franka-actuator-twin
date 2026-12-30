@@ -26,18 +26,16 @@
 # 合成实验
 uv run experiments/handeye.py
 
-# 已准备好环境和采集数据时，可直接调试求解过程
-uv run --no-sync experiments/handeye.py outputs/real_handeye
+# 用最终装夹会话的全部帧调试求解过程
+uv run --no-sync experiments/handeye.py outputs/real_handeye_final
 ```
 
-需要指定合成实验输出路径、保存 `handeye_result.json` 或联合求解零偏时，按任务选择对应的 CLI 命令。替换示例中的会话目录后再运行。
+最终装夹的联合 BA 与固定零偏对照分别归档在 `outputs/real_handeye_final_solve` 和 `outputs/real_handeye_final_solve_fixed`，重力与视觉融合结果在 `outputs/real_joint_offset_final`。复现留出评分与融合零偏见[第 3.1 节](#31-复核已有记录)。
+
+合成实验可用以下命令指定输出目录。
 
 ```bash
 uv run franka-twin sim2sim --suite m3 --output outputs/m3_offline_handeye
-uv run franka-twin handeye solve --session outputs/real_handeye --output outputs/real_he_solve
-uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwells \
-  --loaded-dwell-run outputs/real_session/loaded_dwells \
-  --handeye-session outputs/real_handeye --output outputs/real_offset
 ```
 
 在 [辨识协议 §5.4](identification-plan.md#54-可复算的视觉秩检查) 的 15 姿态合成算例上（输出至 `outputs/m3_offline_handeye/`）：
@@ -52,14 +50,14 @@ uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwell
 
 默认静止窗口 `--settle-s 0.5`，每帧至少 `--min-corners 12` 个角点。`--width` 和 `--height` 覆盖配置中的彩色图尺寸，`--no-save-images` 省略 PNG。回环使用 `--sim --host 127.0.0.1`，仍需相机。
 
-对已有会话做一次可复现的留出检查，无需连接设备。
+对最终装夹会话做留出检查，无需连接设备。下例与[第 3.1 节](#31-复核已有记录)的联合 BA 命令相同，运行一次即可。
 
 ```bash
-uv run franka-twin handeye solve --session outputs/real_handeye \
-  --holdout-fraction 0.25 --holdout-seed 0 --output outputs/real_he_holdout
+uv run franka-twin handeye solve --session outputs/real_handeye_final \
+  --holdout-fraction 0.25 --holdout-seed 0 --output outputs/recheck/real_handeye_final_solve
 ```
 
-- `--holdout-fraction` 默认 0.0，不自动留出。示例留出 25%，`--holdout-seed` 默认 0。也可用 `--localization-frames` 和 `--scoring-frames` 分别指定两组不重叠的帧 ID。两组均不参与外参和零偏拟合，定位帧只估计板位姿，评分帧用于计算留出重投影误差。
+- `--holdout-fraction` 默认 0.0，不自动留出。示例按 25% 留出，`--holdout-seed` 取默认值 0。18 帧中，14 帧训练，`frame_002` 和 `frame_010` 只定位标定板，`frame_003` 和 `frame_012` 独立评分。两组留出帧均不参与外参和零偏拟合。也可用 `--localization-frames` 和 `--scoring-frames` 分别指定两组不重叠的帧 ID。
 - 保持相同划分，加 `--no-fit-offsets` 并换一个输出目录，固定关节零偏做对照。比较两次留出 RMS，检查零偏是否只降低了训练误差。
 - `--output` 默认指向会话下的 `solve_out/`。`handeye_result.json` 保存外参、零偏及误差，`report.md` 用于复核训练和留出结果。求解与 `joint-offset` 均可用 `--model panda` 或 `--model fr3`，须与记录机型一致。
 
@@ -123,14 +121,26 @@ Panda 已完成 M1–M4 实机验证，包括裸臂和带载采集、两组 M0�
 
 先按[实机报告第 7 节](real-robot-results.md#7-已知局限与后续优化方向)离线复算动力学标定、跨负载终测和消融。保留 `outputs/` 下原始会话和报告，使用新输出目录。确认同温态停留的安装记录、目标、接近方向与三质量一致。静态负载未通过时停止导出。跨负载参数应与裸臂标定逐字段相同，只有 `payload` 来自配对标定。
 
-按第 1.4 节先求解启用零偏的手眼结果，再对同一划分固定零偏。复现 `real_joint_offset` 时，带载停留取自 `real_session`。负载导出则使用 `real_final_paired_cal` 的同温态配对结果。按第 2.1 节独立核验运行时参数包。
+在含归档数据的仓库根目录运行以下命令。前两条对最终装夹会话使用相同的留出划分，第三条用完整手眼会话和裸臂、带载停留融合零偏。`outputs/real_final_loaded_session/loaded_dwells` 指向 `outputs/real_loaded_055/loaded_dwells`。复算结果均写入 `outputs/recheck/` 下的同名目录。
 
 ```bash
-uv run franka-twin handeye solve --session outputs/real_handeye --holdout-fraction 0.25 \
-  --holdout-seed 0 --no-fit-offsets --output outputs/recheck/handeye_fixed
+uv run franka-twin handeye solve --session outputs/real_handeye_final \
+  --holdout-fraction 0.25 --holdout-seed 0 --output outputs/recheck/real_handeye_final_solve
+uv run franka-twin handeye solve --session outputs/real_handeye_final \
+  --holdout-fraction 0.25 --holdout-seed 0 --no-fit-offsets \
+  --output outputs/recheck/real_handeye_final_solve_fixed
 uv run franka-twin joint-offset --dwell-run outputs/real_bare_session/bare_dwells \
-  --loaded-dwell-run outputs/real_session/loaded_dwells \
-  --handeye-session outputs/real_handeye --output outputs/recheck/offset
+  --loaded-dwell-run outputs/real_final_loaded_session/loaded_dwells \
+  --handeye-session outputs/real_handeye_final --output outputs/recheck/real_joint_offset_final
+```
+
+核对两份 `handeye_result.json` 的 `holdout_split` 是否一致。联合 BA 与固定零偏的留出评分 RMS 应分别为 **2.682 px** 和 **11.205 px**。`joint_offset.json` 中的重投影 RMS（1.143 px）来自全会话拟合。逐轴零偏与外参见[实机报告第 5 节](real-robot-results.md#5-手眼标定与关节零偏)。
+
+复核拆装前后漂移时，将前两条命令的 `--session` 改为 `outputs/real_handeye`，保持留出比例和种子不变，结果分别另存至 `outputs/recheck/pre_solve` 和 `outputs/recheck/pre_solve_fixed`。按同一拟合方式比较两次的 `X_flange_to_cam`。检查零偏复现性时，保留两组停留，将第三条命令的 `--handeye-session` 改为 `outputs/real_handeye`，输出另存至 `outputs/recheck/offset_pre`。
+
+负载导出使用 `real_final_paired_cal` 的同温态配对结果。按第 2.1 节独立核验运行时参数包。
+
+```bash
 uv run franka-twin export-load --params outputs/real_final_paired_cal/calibrated_params.json \
   --tool-name dm4310_d435i --output outputs/recheck/load
 ```
