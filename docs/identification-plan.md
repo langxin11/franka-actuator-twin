@@ -4,7 +4,7 @@
 
 本协议结合力矩记录和静止图像，估计控制延迟、剩余摩擦、末端负载和关节角零偏（`delta_q`）。**先保留原始观测，再分层估计，最后用独立实验检验。** 现场安全条件优先于数据需求。
 
-**实现进度**。当前 [robot/excite.py](../src/franka_twin/robot/excite.py) 可以生成单轴阶跃数组，[ident/latency.py](../src/franka_twin/ident/latency.py) 可以估计起跳延迟。[摩擦目录](../src/franka_twin/ident/friction.py)、[负载结果](../src/franka_twin/ident/payload.py)、[零偏结果](../src/franka_twin/ident/joint_offset.py)、[手眼配置](../src/franka_twin/handeye/solve.py) 和 [PlantConfig](../src/franka_twin/sim/plant.py) 目前定义名称或数据结构。下文其余求解与验收步骤按[开发路线](roadmap.md)分阶段落地。`--full-inertia`、`--no-neural` 等见 [CLI](../src/franka_twin/cli.py)，现阶段只解析参数。
+**实现状态**。截至 `v0.1.0`，本协议涵盖的 M1–M4 离线辨识求解器、MuJoCo `ActuatorPlant`、`L1–L3` 评测、`--full-inertia` / `--no-neural` 等 CLI 入口以及 Panda（Server 5）首轮实机验证均已落地；具体验收门槛与尚待深化项见[开发路线](roadmap.md)，Panda 实测结果见[实机报告](real-robot-results.md)。
 
 [观测与分组](#1-两条力矩观测链) · [控制延迟](#2-控制延迟与静止阶跃) · [摩擦 M0–M5](#3-每轴摩擦-m0m5) · [负载](#4-法兰负载) · [零偏与手眼](#5-关节零偏与手眼联合标定) · [L1–L3](#6-统一离线评测与放行)
 
@@ -136,7 +136,7 @@ $$
 | M4 | $F_c+\Delta F\exp[-(s/v_s)^2]+B_1s$ | Stribeck 弱化，$F_s=F_c+\Delta F$。扫描 $v_s>0$，其余非负拟合，可加入起滑约束 |
 | M5 | 动态界 $B_{\rm dyn}(z,s)$ 与非对称静态界 $(B^-,B^+)(z)$ | `[neural]` 可选 PyTorch，七轴各一对小网络，训练与实时控制隔离 |
 
-当前 `FRICTION_MODELS` 只描述类别；M2 需保留上述多项式阻尼项。M3 在某一方向样本不足两窗或速度设计矩阵秩小于 2 时，该方向回退到 M1。M4 若按方向独立估计非对称 Stribeck 参数 $(F_c,\Delta F,B_1,v_s)$，应记录参数共享方式、各方向覆盖与独立验证（特征速度扫描网格推荐含 0.002–0.3 rad/s 的 24 个对数间隔点及 0.36–1.0 rad/s 的 6 个对数间隔点），并检查最优值触边、库仑项接近零或黏性异常放大。
+M2 保留上述高阶多项式阻尼项并写入 MuJoCo 4.2.0 的 `dof_dampingpoly`。M3 在某一方向样本不足两窗或速度设计矩阵秩小于 2 时，该方向回退到 M1。M4 若按方向独立估计非对称 Stribeck 参数 $(F_c,\Delta F,B_1,v_s)$，应记录参数共享方式、各方向覆盖与独立验证（特征速度扫描网格推荐含 0.002–0.3 rad/s 的 24 个对数间隔点及 0.36–1.0 rad/s 的 6 个对数间隔点），并检查最优值触边、库仑项接近零或黏性异常放大。
 
 **M5 训练**。推荐特征 $z=(q_j/2,\sigma_{\rm last},(c+g)_j/S_j)$，$S=(5,30,10,16,3,3,1)$ N·m。最近显著方向在静止期间保持，不能跨实验继承。动态网络输入 4 维、输出 1 维，静态网络输入 3 维、输出负正两界。各用 12 个隐藏单元、`Tanh` 和输出 `Softplus`。对窗内平均动态幅值与标签用 Huber 损失（典型阈值 0.05 N·m）。静态损失对起滑施加等式、保持施加单侧不足惩罚，并小幅惩罚过宽界。逐轴须有滑动、保持、双向起滑样本。记录种子、特征版本、权重摘要及速度覆盖。`--no-neural` 路径应无需导入 torch，覆盖输出目录时须清理残留权重文件。
 

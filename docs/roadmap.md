@@ -16,10 +16,18 @@
 | [sim/](../src/franka_twin/sim/) | MuJoCo 1 kHz 直接力矩数字孪生 `Plant`、Box-QP 耦合摩擦步进、Sim2Sim 已知真值闭环检验、`L1–L3` 评测报告与图表 | M2 |
 | [handeye/](../src/franka_twin/handeye/) | D435i 无损采图与静止配对、ChArUco 内参审计、多算法 `AX=XB`、像素级 2D BA 与 `J2–J6` 零偏求解 | M3 |
 | [cli.py](../src/franka_twin/cli.py) | 统一命令行入口：`doctor`、`preview`、`collect`、`calibrate`、`eval`、`export-load`、`joint-offset`、`handeye`、`ablation`、`panda-server`、`sim2sim` | M1–M4 |
+| [scripts/](../scripts/) 与 [mkdocs.yml](../mkdocs.yml) | 可选 `[docs]` 静态文档站配置、链接/暗色钩子（`mkdocs_hooks.py`）与基于实测归档的论文图生成脚本（`render_doc_figures.py`），不污染默认运行依赖 | 工程配套 |
 
 ---
 
-## 2. 当前基线（v0.1.0 · M1–M4 离线回归与 Panda 实测）
+## 2. 当前基线与里程碑状态（v0.1.0）
+
+| 里程碑 | 离线自动化验收 | Panda 实机验证 | 下一阶段重点（v0.2） |
+|---|---|---|---|
+| **M1 · 1 kHz 采集与延迟** | ✅ 已闭环并锁定回归 | ✅ 裸臂/带载采集与 14/14 阶跃（`L=3`） | 主机侧 100 ms 周期性 FCI 缺拍排查与参考逐拍对时 |
+| **M2 · 负载、惯量与 M0–M5** | ✅ 已闭环并锁定回归 | ✅ 配对负载、M0–M5 选模与跨负载泛化 | 腕部 6D 动态惯量符号/信噪比复核与独立核验 |
+| **M3 · 手眼与关节零偏** | ✅ 已闭环并锁定回归 | ✅ 最终装夹 18 帧留出与跨拆装零偏复现 | 补充大范围视角与姿态，独立检验 J5/J6–质心耦合 |
+| **M4 · 运行时与闭环消融** | ✅ 已闭环并锁定回归 | ✅ 四组纯力矩闭环消融（参考未独立对时） | 正式核准（`approved: true`）参数包、双向停点与异常回退实测、FR3 实机适配 |
 
 在仓库根目录运行日常检查。只修改某个模块时，可以给 `pytest` 传测试文件路径，例如 `uv run --no-sync pytest tests/test_m1_latency.py`。
 
@@ -38,11 +46,11 @@ uv run --no-sync pytest -m "" -ra
 
 回归通过后，只有需要保存图表、数据或比较新参数时才需另跑[延迟](../experiments/latency.py)、[标定](../experiments/calibrate.py)或[手眼](../experiments/handeye.py)实验。脚本入口与数据复用方法见 [README](../README.md#选择示例或实验)。
 
-目前 **M1–M4 离线工具链已全部就绪**，且两轮独立只读审查的 P0/P1 安全与数据完整性问题已全部闭环。详见 [M1 离线实验](m1-offline-experiment.md)、[M2 标定与评测](m2-calibration-and-eval.md) 与 [M3/M4 说明及真机过渡清单](m3-handeye-and-runtime.md)。
+目前 **M1–M4 离线工具链与自动化回归门槛已全部就绪**，两轮独立只读审查的 P0/P1 安全与数据完整性问题已全部闭环，并在 **Franka Panda（Server 5）** 上完成了首轮 M1–M4 实机验证。详见 [M1 离线实验](m1-offline-experiment.md)、[M2 标定与评测](m2-calibration-and-eval.md)、[M3/M4 说明及真机过渡清单](m3-handeye-and-runtime.md) 与 [实机标定与闭环实测报告](real-robot-results.md)。
 
 `uv run franka-twin collect` 默认只做离线预检。`collect --execute`、`handeye capture` 和 `handeye auto` 都是采集入口。`ablation --execute` 执行闭环对照。真机执行前按[操作手册](real-robot-sop.md)核验 `PREEMPT_RT`、碰撞行为写入授权与人工确认流程。
 
-> 注：下文 **M1–M4** 表示开发里程碑；摩擦模型编号 **M0–M5** 是独立的动力学模型系列编号。每个里程碑完成后都必须重跑前置阶段全部测试。CI 禁止访问真机，协议集成测试仅允许连接显式回环地址（`127.0.0.1`）。
+> 注：下文 **M1–M4** 表示开发里程碑；摩擦模型编号 **M0–M5** 是独立的动力学模型系列编号。第 3 节各项自动化门槛作为**永久回归红线**持续锁定：每个里程碑完成后都必须重跑前置阶段全部测试。CI 禁止访问真机，协议集成测试仅允许连接显式回环地址（`127.0.0.1`）。
 
 ---
 
@@ -50,11 +58,11 @@ uv run --no-sync pytest -m "" -ra
 
 ### M1 · `franky` 1 kHz 同步采集与延迟阶跃
 
-交付可离线预检的 `collect`、纯力矩会话编排、严格 Run 数据完整性检查与静止力矩阶跃估计。进入真机前须逐项复核以下适配与保护措施。
-1. 适配实际安装版 wheel 的 `RobotState.O_T_EE`（`franky.Affine` → `matrix.ravel(order="F")`）与 `franky.Errors`（使用 `robot.has_errors` 与具名标志而非迭代）；
-2. 明确处理 `franky.Robot(host)` 构造时写入默认碰撞阈值的行为，确保诊断/连接前经显式核准；
-3. 将 `move_joints_torque` 中的无条件 `recover_from_errors()` 拆分为显式恢复步骤，补齐路径净空预检与逐段人工确认；
-4. 解决 `Tracker` 构造即启动导致的起拍回调窗口与 `TorqueStopMotion` 末帧排空证明。
+已交付可离线预检的 `collect`、纯力矩会话编排、严格 Run 数据完整性检查与静止力矩阶跃估计。以下 4 项真机适配与保护措施已在 `v0.1.0` 落地并纳入自动化回归不变量，任何改动均须保持通过：
+1. 已适配安装版 wheel 的 `RobotState.O_T_EE`（`franky.Affine` → `matrix.ravel(order="F")`）与 `franky.Errors`（使用 `robot.has_errors` 与具名标志而非迭代）；
+2. 已显式约束 `franky.Robot(host)` 构造时写入默认碰撞阈值的行为，真机连接须传入 `--approve-collision-behavior` 经显式核准；
+3. 已将 `move_joints_torque` 中的 `recover_from_errors()` 拆离为显式恢复步骤，并强制执行 `stride=1` 路径/工具碰撞预检与逐段人工确认；
+4. 已规范起拍基线验证与 `TorqueStopMotion` 末帧排空证明（五态停止状态机 + 停后静止复核）。
 
 | 自动化检查 | 通过条件 |
 |---|---|
@@ -80,11 +88,11 @@ uv run --no-sync pytest -m "" -ra
 
 ### M3 · 手眼标定与关节角零偏联合辨识
 
-交付 `handeye` 与 `joint-offset`，通过离线图像、合成相机与回环仿真会话完成自动化验收。
+交付 `handeye`（`capture` / `auto` / `solve`）与 `joint-offset`，通过离线图像、合成相机与回环仿真会话完成自动化验收；真机采用“装紧定型 → 标定负载并登记 Desk → 最终装夹手眼”的顺序避免拆装漂移。
 
 | 自动化检查 | 通过条件 |
 |---|---|
-| 观测与配对 | 已有观测可在无相机的环境中离线重放，错内参尺寸、板尺度或 ID 不符、静止区间无效、重复帧和跨会话误配均有拒收记录 |
+| 观测与配对 | 已有观测可在无相机的环境中离线重放，错内参尺寸、板尺度或 ID 不符、静止区间无效、重复帧和跨会话误配均有拒收记录；`handeye auto` 默认 `--desk-load-mode runtime`（拦截双倍负载），完成全姿态 `stride=1` 预检并支持增量落盘 |
 | 变换与求解 | 合成多轴、多会话、无噪声满秩观测满足 $AX=XB$，重投影与重力残差收敛至预设数值容差内；[15 姿态合成算例](identification-plan.md#54-可复算的视觉秩检查) 消去外参后秩为 5，无噪声 `J2–J6` 最大恢复误差小于 $10^{-8}$ rad；注入偏心负载时验证零偏与质心分离 |
 | 可观测性 | 无外部基准时 `J1/J7` 的部署量为 0、掩码为 `False`；退化单轴视角、共线重力信息及未知安装变化不得被先验伪装为满秩 |
 | 泛化验证 | 分开定位帧与评分帧；固定种子带噪样本比较无修正、仅重力、仅视觉与联合四种方案；超预先登记容差的轴不导出部署修正 |
@@ -128,8 +136,8 @@ Panda 已完成 M1–M4 实机实验。完整数据、指标定义和复算命�
 
 **禁止直接套用其他工况的缩放值。** `flat_top` 在 0.50 rad、速度缩放 0.35 时，快训练段和终测段超速。0.75 rad、速度缩放 0.50、加速度缩放 0.65 时仍超速，带工具碰撞盒的选模段还检出与 link1 自碰撞。腕部的 0.75 表示限值缩放。每次重采须核准实物与工具几何，按实际窗型、幅值和限值对完整路径做 `stride=1` 预检，复核现场净空。仅限通过验收的授权人员按 [SOP](real-robot-sop.md) 逐阶段确认，使用新的会话目录。
 
-### 4.2 尚待验证的项目
+### 4.2 尚待验证的项目（下一阶段 v0.2 重点）
 
-- **采集连续性与参考时序**。关闭网卡 EEE 后仍出现周期性缺拍。核查主机收包、实时调度和 CPU 调频，验证参考更新与 1 kHz 回调的同步，增加独立终测窗和重复实验。
-- **参数可辨识性**。腕部激励增强后无约束主惯量仍全为负，继续使用 `prior_cad_approximate` 并独立核验。补充不同视角和停留姿态，检验 J5/J6 与质心的耦合。
-- **部署与回退**。`real_export_load` 仍未获批。若要验证最终 M2 的运行时近似，须另行核准参数和负载登记方式，先回环预演，再按 [M4 清单](m3-handeye-and-runtime.md#33-新实验放行与推荐顺序)逐条件回读负载。补做双向停点、异常停止和显式回退验证。
+- **主机侧 100 ms 缺拍与参考逐拍对时**。关闭网卡 EEE 后仍存在约 0.25%–0.35% 的 100 ms 周期性 FCI 缺拍。需逐项上机排查网卡动态中断节流（`rx-usecs`）与流控、E-core 软中断争抢、深度 C-state 休眠及 10 Hz 周期性调度源，同步核验参考更新与 1 kHz 回调的逐拍对时，补充无缺口独立终测窗与重复实验。
+- **参数可辨识性与独立核验**。腕部激励增强后无约束主惯量仍全为负（先验惯量与残差呈负相关），继续保留 `prior_cad_approximate` 并排查信号对齐、符号与未建模力矩；补充更广视角和停留姿态，独立检验 J5/J6 零偏与负载质心的耦合。
+- **正式部署放行、回退实测与 FR3 适配**。`real_export_load` 仍为 `approved: false`。正式验证最终 M2 的运行时近似前，须另行核准参数与负载登记方式，先回环预演，再按 [M4 清单](m3-handeye-and-runtime.md#33-新实验放行与推荐顺序)逐条件回读负载，并补齐双向停点、异常停止和显式 `rollback` 实机验证；后续按 [SOP](real-robot-sop.md#22-选择匹配的-wheel) 推进 FR3 对应 wheel 与实机适配。

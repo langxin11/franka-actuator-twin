@@ -50,17 +50,17 @@ flowchart TB
 
 ### 模块职责与可用程度
 
-| 入口 | 已有行为 | 后续边界 |
+| 入口 | 已有行为（v0.1.0，含 Panda 首轮实机验证） | 后续深化边界 |
 |---|---|---|
-| [cli.py](../src/franka_twin/cli.py) | [11 个子命令](../README.md#cli-命令速览)覆盖预览、采集、标定、评测、部署导出和消融 | `collect --execute`、`handeye capture/auto`、`ablation --execute` 的现场验收 |
-| [core/profile.py](../src/franka_twin/core/profile.py) | `load_profile` 校验机型、`torque_only`、关节限位与 `desk_load_mode`；`check_profile_wheel_compatibility` 核对已安装 wheel | 安装摘要绑定 |
-| [robot/client.py](../src/franka_twin/robot/client.py) 与 [safety.py](../src/franka_twin/robot/safety.py) | 官方运动学限位、不可绕过的真机工具几何预检、FCI/Desk 防重计联锁、五态停止状态机与 `set_load_safe` 回读 | 现场实机联调 |
-| [robot/excite.py](../src/franka_twin/robot/excite.py) | `build_safe_step_profile`、`build_fourier_trajectory`、`build_chirp_torque_profile` 及 `validate_joint_trajectory` | 现场分阶段调度 |
-| [robot/recorder.py](../src/franka_twin/robot/recorder.py) 与 [core/run.py](../src/franka_twin/core/run.py) | 异常追踪、溢出检测、末帧排空、`require_complete` 严格检查、`reference_sync_verified`、v2 原子发布与严格回读 | 逐拍硬件参考对时验证 |
-| [ident/](../src/franka_twin/ident/) | 延迟三方法（含 Chirp 时钟检查）、配对负载/6D 惯量（三质量与静态门禁）、`M0–M5` 摩擦（100 Hz 滤波、子窗防泄漏、连续域折扣）、重力/视觉零偏联合融合与 `calibrate` 流水线 | 真机实测数据对比 |
-| [sim/](../src/franka_twin/sim/) | `RigidBodyModel`（含工具碰撞盒与 `stride=1` 预检）、`ActuatorPlant`（M0–M5、可选 100 Hz 滤波与限位/浅接触追踪）、`L1–L3` 评测套件、M1–M3 合成实验与 `maniplot` 绘图 | 真机实测回放 |
-| [handeye/](../src/franka_twin/handeye/) | 会话校验、纯 NumPy/SciPy `AX=XB`（3 算法）、15 姿态秩检、像素级 2D BA 与懒加载 `dictionary: auto` 冻结检测 | 真机 D435i 采图联调 |
-| [robot/runtime.py](../src/franka_twin/robot/runtime.py) | `CalibratedParameters` JSON 往返、可观测轴零偏、`franky.FrictionCompensationParams` 保守构建、`apply_payload` 与 `rollback` | 真机闭环消融对照 |
+| [cli.py](../src/franka_twin/cli.py) | [11 个子命令](../README.md#cli-命令速览)覆盖预览、采集、标定、评测、部署导出和消融，Panda 端到端链路已跑通 | FR3 适配与新工装现场验收 |
+| [core/profile.py](../src/franka_twin/core/profile.py) | `load_profile` 校验机型、`torque_only`、关节限位与 `desk_load_mode`；`check_profile_wheel_compatibility` 核对已安装 wheel | 安装摘要与 FR3 配置文件扩展 |
+| [robot/client.py](../src/franka_twin/robot/client.py) 与 [safety.py](../src/franka_twin/robot/safety.py) | 官方运动学限位、不可绕过的真机工具几何预检、FCI/Desk 防重计联锁、五态停止状态机与 `set_load_safe` 回读 | 异常停止与回退实机演练、FR3 联调 |
+| [robot/excite.py](../src/franka_twin/robot/excite.py) | `build_safe_step_profile`、`build_fourier_trajectory`、`build_chirp_torque_profile` 及 `validate_joint_trajectory` | 更多工装工况预检模板 |
+| [robot/recorder.py](../src/franka_twin/robot/recorder.py) 与 [core/run.py](../src/franka_twin/core/run.py) | 异常追踪、溢出检测、末帧排空、`require_complete` 严格检查、`reference_sync_verified`、v2 原子发布与严格回读 | 主机侧 100 ms 缺拍闭环与逐拍参考对时 |
+| [ident/](../src/franka_twin/ident/) | 延迟三方法（含 Chirp 时钟检查）、配对负载/6D 惯量（三质量与静态门禁）、`M0–M5` 摩擦（100 Hz 滤波、子窗防泄漏、连续域折扣）、重力/视觉零偏联合融合与 `calibrate` 流水线 | 腕部 6D 惯量符号/信噪比复核与跨温复测 |
+| [sim/](../src/franka_twin/sim/) | `RigidBodyModel`（含工具碰撞盒与 `stride=1` 预检）、`ActuatorPlant`（M0–M5、可选 100 Hz 滤波与限位/浅接触追踪）、`L1–L3` 评测套件、M1–M3 合成实验与 `maniplot` 绘图 | 无缺口终测窗回放与 FR3 刚体核验 |
+| [handeye/](../src/franka_twin/handeye/) | 会话校验、纯 NumPy/SciPy `AX=XB`（3 算法）、15 姿态秩检、像素级 2D BA、`handeye auto` 自动采图与懒加载 `dictionary: auto` 冻结检测 | 更广视角复测与 J5/J6–质心解耦核验 |
+| [robot/runtime.py](../src/franka_twin/robot/runtime.py) | `CalibratedParameters` JSON 往返、可观测轴零偏、`franky.FrictionCompensationParams` 保守构建、`apply_payload` 与 `rollback` | 正式核准（`approved: true`）参数包、双向停点与回退实测 |
 
 ## 2. 真机只用力矩模式
 

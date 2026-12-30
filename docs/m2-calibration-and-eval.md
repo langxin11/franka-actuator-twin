@@ -135,4 +135,4 @@ uv run franka-twin export-load --params outputs/real_cal/calibrated_params.json 
 
 - **单步/多拍动量噪声边界**：在 `2e-4 rad/s` 噪声与强非对称 M3 摩擦下，20 拍积分动量窗虽命中真值 `L=2`，但次优候选仍落在 2% 容差内，因此算法仍标记 `is_ambiguous=true`。实机仍应以静止阶跃和 Chirp FRF 交叉校验为主。
 - **转子惯量与滤波链路**。Panda 默认值是先验，部署前须独立核实。合成真值标记为 `synthetic_ground_truth_prior`。采集默认记录 100 Hz 指令低通截止频率，标定会核对各动态 Run 的 `command_lpf_cutoff_hz` 是否一致。
-- **离线标定**直接读取已有数据，无需执行 `collect --execute`。正式真机放行前仍需核验强制绑定已审核工具几何和真实速度/加速度上限的预检（不允许普通开关跳过）、辨识 Run 强制要求三质量通道完整、运行时独立核验 `m_ee`、更严格的跨会话切片防泄漏检查，以及连续速度域上的 `franky` 摩擦折扣验证。
+- **离线标定与真机放行边界**：`calibrate` / `eval` / `export-load` 均只读取已有数据，无需连接设备。工具几何预检、三质量完整通道校验、`m_ee` 独立核验、跨会话子窗防泄漏及连续速度域 `franky` 摩擦折扣验证均已在 `v0.1.0` 闭环，Panda 实机 M0–M5 标定与零泄漏跨负载评测见[实机标定与闭环实测报告](real-robot-results.md)。任何新的真机采集或正式部署仍须按[真机操作手册](real-robot-sop.md)独立审批，不得直接下发 `approved: false` 的导出包。
