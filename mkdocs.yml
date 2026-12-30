@@ -1,5 +1,7 @@
 site_name: franka-actuator-twin
 site_description: Franka 执行器动力学辨识、手眼标定与 MuJoCo 数字孪生
+repo_url: https://github.com/langxin11/franka-actuator-twin
+repo_name: langxin11/franka-actuator-twin
 hooks:
   - scripts/mkdocs_hooks.py
 watch:

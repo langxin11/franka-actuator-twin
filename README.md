@@ -188,3 +188,7 @@ uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml
 uv run --extra docs mkdocs serve
 uv run --extra docs mkdocs build --strict
 ```
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE) 开源协议。

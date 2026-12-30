@@ -13,6 +13,7 @@ REPO_ENTRIES = {
     "tests",
     "scripts",
     "AGENTS.md",
+    "LICENSE",
     "pyproject.toml",
     "uv.lock",
     "mkdocs.yml",
