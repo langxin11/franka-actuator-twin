@@ -21,6 +21,11 @@
 
 Panda 已完成 M1–M4 实机验证。裸臂与带载的 M0–M5 对比均选中 MuJoCo 原生 M2。将裸臂 M2 与配对负载组合后，带载终测的 100 ms 开环端点 MAE 从 9.494° 降至 0.164°。四组真机闭环消融中，完整补偿相对基线的七轴跟踪 RMSE 降低 39.8%。参考时序尚未独立验证，跟踪结果仅供诊断。详见[实机标定与闭环实测报告](docs/real-robot-results.md)。
 
+![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](docs/assets/figures/fig2_cross_load_generalization_light.png#gh-light-mode-only)
+![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](docs/assets/figures/fig2_cross_load_generalization_dark.png#gh-dark-mode-only)
+
+*裸臂 M2 配合辨识负载后，七轴力矩 RMSE 降低 80.6%，5 个一秒开环窗口全部完成。*
+
 ## CLI 命令速览
 
 在仓库根目录运行 `uv run franka-twin calibrate --help` 查看标定参数，换用下表中的其他命令可查看相应帮助。全局选项 `-v` / `--verbose` 放在命令前，`--version` 显示版本。
@@ -187,6 +192,12 @@ uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml
 ```bash
 uv run --extra docs mkdocs serve
 uv run --extra docs mkdocs build --strict
+```
+
+站点直接使用已生成的配图。如需从实测归档重新绘制深浅两版，请将下列路径替换为实验输出目录和拆装前复算目录。脚本只读取归档，将 PNG 写入 `docs/assets/figures/`。
+
+```bash
+uv run scripts/render_doc_figures.py --outputs /path/to/outputs --he-check /path/to/he_check
 ```
 
 ## 许可证

@@ -60,7 +60,7 @@ _MARKDOWN = re.compile(
     r"^[ \t]*(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^\n]*\n"
     r".*?(?:^[ \t]*(?P=fence)(?P=mark)*[ \t]*$|\Z)"
     r"|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
-    r"|(?<![!\\])\[(?P<label>[^\[\]\n]+)\]\((?P<target>[^\s()]+)\)",
+    r"|(?<![!\\])(?P<image>!)?\[(?P<label>[^\[\]\n]*)\]\((?P<target>[^\s()]+)\)",
     re.MULTILINE | re.DOTALL,
 )
 
@@ -77,6 +77,15 @@ def rewrite_links(
 
         label = match["label"]
         path, marker, anchor = target.partition("#")
+        if match["image"]:
+            if home and path.removeprefix("./").startswith("docs/assets/"):
+                path = path.removeprefix("./").removeprefix("docs/")
+            anchor = {
+                "gh-light-mode-only": "only-light",
+                "gh-dark-mode-only": "only-dark",
+            }.get(anchor, anchor)
+            return f"![{label}]({path}{marker}{anchor})"
+
         suffix = marker + anchor
         path = path.removeprefix("./")
         if home and path.startswith("docs/") and path.endswith(".md"):

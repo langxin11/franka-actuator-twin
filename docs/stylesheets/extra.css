@@ -33,3 +33,21 @@
 .md-typeset .diagram-scroll .mermaid {
   min-width: 50rem;
 }
+
+.md-typeset p:has(> img[src*="assets/figures/"]) {
+  margin: 1.4em auto 0.5em;
+  text-align: center;
+}
+
+.md-typeset img[src*="assets/figures/"] {
+  vertical-align: middle;
+  border-radius: 0.3rem;
+}
+
+.md-typeset p:has(> img[src*="assets/figures/"]) + p:has(> em:only-child) {
+  margin: 0 auto 1.5em;
+  color: var(--md-default-fg-color--light);
+  font-size: 0.9em;
+  line-height: 1.6;
+  text-align: center;
+}

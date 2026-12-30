@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -42,6 +43,41 @@ def test_document_links_and_code(hooks, repo_url):
         )
         == "[首页](index.md) [示例](index.md#选择示例或实验)" + unchanged
     )
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("source,prefix", [("index.md", "docs/"), ("results.md", "")])
+def test_theme_images(hooks, theme, source, prefix):
+    page = SimpleNamespace(file=SimpleNamespace(src_uri=source))
+    image = f"![实测]({prefix}assets/plot.png#gh-{theme}-mode-only)"
+    code = f"`{image}` and ``{image} `x` ``\n```md\n{image}\n```\n~~~\n{image}\n~~~\n"
+    assert hooks.on_page_markdown(code + image, page, {}) == (
+        code + f"![实测](assets/plot.png#only-{theme})"
+    )
+    assert hooks.on_page_markdown("![](./docs/assets/a.svg#part)", page, {}) == (
+        "![](assets/a.svg#part)" if source == "index.md" else "![](./docs/assets/a.svg#part)"
+    )
+
+
+def test_local_images(hooks):
+    docs = ROOT / "docs"
+    images = set()
+    for source in [ROOT / "README.md", *docs.rglob("*.md")]:
+        uri = "index.md" if source == ROOT / "README.md" else source.relative_to(docs).as_posix()
+        markdown = source.read_text(encoding="utf-8")
+        for match in hooks._MARKDOWN.finditer(markdown):
+            if not match["image"]:
+                continue
+            target = urlsplit(match["target"])
+            if target.scheme or target.netloc:
+                continue
+            path = (source.parent / unquote(target.path)).resolve()
+            assert path.is_file(), f"{source} -> {target.path}"
+            rendered = hooks.rewrite_links(match[0], uri)
+            link = hooks._MARKDOWN.fullmatch(rendered)["target"]
+            assert (docs / uri).parent.joinpath(unquote(urlsplit(link).path)).resolve() == path
+            images.add(path)
+    assert images
 
 
 @pytest.mark.parametrize(

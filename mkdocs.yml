@@ -27,16 +27,20 @@ theme:
   language: zh
   font: false
   palette:
-    - scheme: default
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
       primary: teal
-      toggle:
-        icon: material/weather-night
-        name: 切换至深色模式
-    - scheme: slate
-      primary: teal
+      accent: cyan
       toggle:
         icon: material/weather-sunny
         name: 切换至浅色模式
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: 切换至深色模式
   features:
     - navigation.sections
     - navigation.expand

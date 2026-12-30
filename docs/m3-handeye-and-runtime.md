@@ -61,6 +61,11 @@ uv run franka-twin handeye solve --session outputs/real_handeye_final \
 - 保持相同划分，加 `--no-fit-offsets` 并换一个输出目录，固定关节零偏做对照。比较两次留出 RMS，检查零偏是否只降低了训练误差。
 - `--output` 默认指向会话下的 `solve_out/`。`handeye_result.json` 保存外参、零偏及误差，`report.md` 用于复核训练和留出结果。求解与 `joint-offset` 均可用 `--model panda` 或 `--model fr3`，须与记录机型一致。
 
+![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_light.png#gh-light-mode-only)
+![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_dark.png#gh-dark-mode-only)
+
+*最终装夹会话中，蓝色帧号仅用于定位标定板，紫色帧号对应独立评分帧，另外 14 帧用于训练。*
+
 ## 2. M4 运行时安全封装
 
 - **不可绕过的运动前检查**：`FrankaClient.move_joints_torque` 在真实硬件分支强制启用 `preflight_check`、显式工具几何（`tool_collision_box_m` 或 `bare_flange=True`），并基于官方速度/加速度限位（默认 0.5 倍缩放）做逐点 `stride=1` 自碰撞与运动学检查。`TorqueTrackingSession.set_target` 限制单步目标跳变（默认 `0.05 rad`）。
