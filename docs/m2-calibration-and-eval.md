@@ -55,6 +55,10 @@ $$
 - **M0–M4 经典拟合与 M5 懒加载**：M0–M4 仅依赖 NumPy/SciPy，不导入 `torch`。其中 M2 的 `(d2, d3)` 直接对齐已实证的 MuJoCo 4.2.0 `dof_dampingpoly` 项 $-(d_1 v + d_2|v|v + d_3 v^3)$；M3 对缺乏单向激励的轴自动退化回 M1 并写入 `degraded_joints`；M4 在 30 点对数网格上搜索特征速度 $v_s$。只有训练 M5 需要安装 `[neural]` 并加载 PyTorch。
 - **回填 `franky` 保守近似**：`fit_franky_symmetric_approximation` 强制限制折扣系数 $\le 0.85$、平滑阈值 $\varepsilon_v \ge 0.02\ \mathrm{rad/s}$，避免速度噪声诱发自激振荡。
 
+![Panda 实测 J4 拟合摩擦曲线与 11 姿态配对双向停留摩擦抵消原理](assets/figures/fig_m2_friction_payload_principle.png)
+
+*Panda 实测机理拆解：(a) 裸臂 J4 的 M2–M5 摩擦曲线与运行时 $0.5\times\tanh$ 保守补偿包络，阴影标出静摩擦切换带 $|\dot{q}|<\varepsilon_v$；(b) 11 个配对停留姿态（8 训练 / 3 留出）上双向接近的库仑滞回带 $\tau_+/\tau_-$ 与中点差分 $\Delta g_4(q)$，留出重力残差降至 0.050 N·m。*
+
 ### 2.1 延迟、转子惯量与力矩偏置
 
 `calibrate` 自动读取 `steps/` 下的各轴正负阶跃 Run。只在含边沿的连续块内估计延迟，按“响应拍 − 命令拍 − 1”计数。聚合器取至少出现两次的最短延迟，全部互异时取最小值。查看 `latency.steps_multi` 的 `per_run`、`valid_count`、`valid_delays` 和 `recommended_delay_steps`。静摩擦可能拖慢起步，建议值可能低于中位数。

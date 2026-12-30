@@ -2,6 +2,10 @@
 
 本项目基于 `franky`（`import franky`），用于 Franka 机械臂的执行器动力学辨识、眼在手上（Eye-in-Hand）标定和 MuJoCo 数字孪生。真机控制仅使用 **1 kHz 纯力矩模式**，禁用原生位置和速度运动生成器，以降低 Panda 在自定义负载下发生抖振或触发反射保护的风险。
 
+![Panda 与 DM4310 触觉夹爪及 D435i 相机的 MuJoCo 数字孪生、末端坐标系与辨识质心](docs/assets/figures/fig0_panda_twin_frames.png)
+
+*MuJoCo 数字孪生（Panda + DM4310 夹爪 + D435i 相机）及法兰 `{F}`、`attachment`（+135° Z）、相机 `{C}` 与实测配对质心位置。*
+
 ## 核心功能
 
 1. **控制延迟辨识（$L$）**  
@@ -21,8 +25,7 @@
 
 Panda 已完成 M1–M4 实机验证。裸臂与带载的 M0–M5 对比均选中 MuJoCo 原生 M2。将裸臂 M2 与配对负载组合后，带载终测的 100 ms 开环端点 MAE 从 9.494° 降至 0.164°。四组真机闭环消融中，完整补偿相对基线的七轴跟踪 RMSE 降低 39.8%。参考时序尚未独立验证，跟踪结果仅供诊断。详见[实机标定与闭环实测报告](docs/real-robot-results.md)。
 
-![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](docs/assets/figures/fig2_cross_load_generalization_light.png#gh-light-mode-only)
-![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](docs/assets/figures/fig2_cross_load_generalization_dark.png#gh-dark-mode-only)
+![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](docs/assets/figures/fig2_cross_load_generalization.png)
 
 *裸臂 M2 配合辨识负载后，七轴力矩 RMSE 降低 80.6%，5 个一秒开环窗口全部完成。*
 
@@ -194,10 +197,11 @@ uv run --extra docs mkdocs serve
 uv run --extra docs mkdocs build --strict
 ```
 
-站点直接使用已生成的配图。如需从实测归档重新绘制深浅两版，请将下列路径替换为实验输出目录和拆装前复算目录。脚本只读取归档，将 PNG 写入 `docs/assets/figures/`。
+站点直接使用已生成的 9 张白底论文风格（`maniplot` `ieee` + MuJoCo EGL 三维渲染）配图，深色模式下自动以白底圆角卡片呈现。如需从实测归档重新绘制全部配图，请将下列路径替换为实验输出目录和拆装前复算目录；脚本只读取归档并将 PNG 写入 `docs/assets/figures/`（传入 `--skip-3d` 可跳过三维渲染，仅重绘 7 张二维曲线与统计图）。
 
 ```bash
-uv run scripts/render_doc_figures.py --outputs /path/to/outputs --he-check /path/to/he_check
+MUJOCO_GL=egl uv run --extra gripper scripts/render_doc_figures.py \
+  --outputs /path/to/outputs --he-check /path/to/he_check
 ```
 
 ## 许可证

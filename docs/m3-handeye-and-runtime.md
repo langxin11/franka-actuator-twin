@@ -12,6 +12,10 @@
 
 因此在缺少外部基准时，求解器显式固定 $\delta q_1 = \delta q_7 = 0$（掩码置 `False`、标准差置 `inf`，导出严格 JSON 时序列化为 `null`），仅对 **J2–J6** 进行优化，并在每次求解前用 $J_{\mathrm{eff}} = J_\delta - J_\eta J_\eta^\dagger J_\delta$ 做秩检，防止退化视角被先验伪装成满秩。
 
+![眼在手上闭链几何约束、J1 与 J7 不可观零空间及 18 帧实测视觉可观测奇异值谱](assets/figures/fig_m3_handeye_chain_principle.png)
+
+*最终装夹首帧实测位姿在 MuJoCo 中的三维还原：(a) 闭链 $P_i(\delta q)\,X\,Z_i = Y_s$ 与 J1/J7 绕轴旋转规范自由度；(b) 消去外参与标定板位姿后，18 帧实测视觉雅可比呈严格 5/7 秩（$\kappa=2.48$），后两维奇异值低于 $10^{-6}$ px/rad。*
+
 ### 1.2 为什么需要重力 + 视觉联合融合？
 
 纯视觉光束法平差（BA）能压低重投影误差，但腕部小偏移与偏心负载质心容易发生耦合；纯重力残差对俯仰轴敏感，却受限于传感器零偏和低灵敏度轴。联合融合在统一的白化非线性最小二乘中同时求解 $\delta q_{2..6}$、外参 $X = {}^F T_C$、各会话板位姿 $\{Y_s\}$、负载参数 $\theta = (m, mr_F)$ 和力矩偏置 $\beta$，并在独立的**定位帧 / 评分帧**和留出停留姿态上检验泛化。
@@ -61,8 +65,7 @@ uv run franka-twin handeye solve --session outputs/real_handeye_final \
 - 保持相同划分，加 `--no-fit-offsets` 并换一个输出目录，固定关节零偏做对照。比较两次留出 RMS，检查零偏是否只降低了训练误差。
 - `--output` 默认指向会话下的 `solve_out/`。`handeye_result.json` 保存外参、零偏及误差，`report.md` 用于复核训练和留出结果。求解与 `joint-offset` 均可用 `--model panda` 或 `--model fr3`，须与记录机型一致。
 
-![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_light.png#gh-light-mode-only)
-![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_dark.png#gh-dark-mode-only)
+![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj.png)
 
 *最终装夹会话中，蓝色帧号仅用于定位标定板，紫色帧号对应独立评分帧，另外 14 帧用于训练。*
 

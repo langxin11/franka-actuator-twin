@@ -38,6 +38,10 @@ flowchart TB
 
 控制程序在单个 Python 进程内通过 `franky` 直连 **FCI**，并在同一个 1 kHz 力矩回调中同步捕获状态、时间戳与命令。图中的真机与回环服务器是互斥的两个目标，每次只连接一个；图中的 MuJoCo Plant 则在离线进程中直接步进，用于已知真值实验和回放。
 
+![Panda 与 DM4310 触觉夹爪及 D435i 相机的 MuJoCo 数字孪生与末端坐标系定义](assets/figures/fig0_panda_twin_frames.png)
+
+*MuJoCo 刚体孪生将物理法兰 `{F}`（`panda_link8`）、Menagerie 的 `attachment`（绕 Z 轴偏转 +135°）、D435i 彩色光学系 `{C}` 与法兰系负载质心统一在同一运动学链中。*
+
 ### 安装与机型边界
 
 - [pyproject.toml](../pyproject.toml) 要求 Python 3.12，声明 `franky-control>=2.1.0`。`[[tool.uv.index]]` 的 `franky-server-5` 指向 [Server 5 索引](https://timschneider42.github.io/franky/whl/by-robot-server-version/5/)，设置 `explicit = true`，`[tool.uv.sources]` 将 `franky-control` 显式绑定到它。[uv.lock](../uv.lock) 把实际 wheel 锁为 `2.1.0+libfranka.0.9.2`。项目通过 `franky` 模块导入已安装的类，不复制 C++ 源码，不覆盖包搜索路径。

@@ -77,7 +77,9 @@ def test_local_images(hooks):
             link = hooks._MARKDOWN.fullmatch(rendered)["target"]
             assert (docs / uri).parent.joinpath(unquote(urlsplit(link).path)).resolve() == path
             images.add(path)
-    assert images
+    figures = {p.resolve() for p in (docs / "assets" / "figures").glob("*.png")}
+    assert len(figures) == 9
+    assert figures <= images, f"Unreferenced figures: {sorted(p.name for p in figures - images)}"
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,10 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 **100 Hz 指令低通。** 14 次阶跃的 `tau_J_d` 均在下一拍响应。由边沿首拍的力矩增量反算，14 次均符合 $\alpha = 2\pi f_c h/(1+2\pi f_c h) = 0.38587$（$h=1$ ms）。全记录 13,178 对连续采样中仍有 74 对的递推残差超过 $10^{-6}$ N·m。
 
+![Panda 裸臂阶跃的 100 Hz 低通边沿、因果速度起跳与七轴 14 次双向延迟分布](assets/figures/fig_m1_latency_principle.png)
+
+*实测 `step_j4_neg` 的 100 Hz 低通回读拟合（a）、$k_v - k_u = \hat{L}+1 = 4$ 拍因果速度起跳（b）及 14/14 有效阶跃的延迟分布（c）。*
+
 **转子惯量与力矩截距。** 裸臂 `test_final` 固定延迟 3 拍。`real_bare_cal_d3` 的零转子惯量、无截距模型选中 M3，七轴 L3 为 1.8113°。使用 `default_panda_armature`（J1–J4 各 0.1、J5–J7 各 0.05 kg·m²）并启用 `--estimate-bias` 后，入选的 M2 为 **0.028132°**，七轴下降约 98.45%，J7 从 4.7483° 降至 0.027848°（下降 99.4%）。
 
 同一批数据的单因素复算可分开看两项作用。
@@ -67,8 +71,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 两组终测中，M2 的 L1 和 1 s L2 均优于 M3–M5，M3 的 L3 最低。裸臂 100 ms 误差以 M5 最低（**0.18188°**），但 1 s 时升至 3.9401°。裸臂与带载终测分别只有 1 和 5 个一秒窗，短时排名不能直接外推到长时回放。
 
-![裸臂与配对带载的摩擦模型终测及静态负载留出误差](assets/figures/fig1_m0_m5_friction_payload_light.png#gh-light-mode-only)
-![裸臂与配对带载的摩擦模型终测及静态负载留出误差](assets/figures/fig1_m0_m5_friction_payload_dark.png#gh-dark-mode-only)
+![裸臂与配对带载的摩擦模型终测及静态负载留出误差](assets/figures/fig1_m0_m5_friction_payload.png)
 
 *两组验证集均选中 M2，终测时 M0 因越限缺少完整的 1 秒结果，配对辨识质量与质心使留出重力残差降低 97.0%。*
 
@@ -85,8 +88,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 | Nominal | All-7 | 2.022 | 9.494 | — | — | 0.26578 |
 | Calibrated | All-7 | 0.39315 | 0.16402 | 1.0245 | 1.9471 | 0.034566 |
 
-![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](assets/figures/fig2_cross_load_generalization_light.png#gh-light-mode-only)
-![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](assets/figures/fig2_cross_load_generalization_dark.png#gh-dark-mode-only)
+![跨负载终测的逐轴力矩误差、开环端点误差和闭环位置误差](assets/figures/fig2_cross_load_generalization.png)
 
 *跨负载终测中，标定模型在七个关节上均降低了力矩与位置误差，基线在 500 ms 和 1 s 时均因越限未能完成回放。*
 
@@ -112,8 +114,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 同一划分下，联合 BA 使留出评分 RMS **降低 76.1%**。联合 BA 中，`frame_002` 和 `frame_010` 只用于定位标定板，RMS 分别为 0.559 和 0.836 px。留出评分只汇总另外两帧的角点残差，`frame_003` 的 RMS 为 0.857 px，`frame_012` 为 3.725 px。
 
-![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_light.png#gh-light-mode-only)
-![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj_dark.png#gh-dark-mode-only)
+![D435i 首帧的 88 个 ChArUco 角点及 18 帧逐帧重投影误差](assets/figures/fig5_charuco_capture_reproj.png)
 
 *左图标出首帧的 88 个角点，右图按帧号对比重投影误差，联合 BA 在两帧独立评分图像上均优于固定零偏。*
 
@@ -147,10 +148,9 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 拆装前后，五轴零偏符号一致、量级稳定。纯视觉 BA 的最大绝对差为 0.058°（J5），融合后为 **0.049°（0.86 mrad，J4）**。J5/J6 在最终装夹下仍有约 +0.87° / −0.88° 的融合零偏，支持零偏主要来自机械臂本体编码器零点偏移的判断。
 
-![拆装前后的留出重投影误差、手眼外参漂移及五轴零偏](assets/figures/fig4_handeye_drift_offsets_light.png#gh-light-mode-only)
-![拆装前后的留出重投影误差、手眼外参漂移及五轴零偏](assets/figures/fig4_handeye_drift_offsets_dark.png#gh-dark-mode-only)
+![拆装前后的留出重投影误差、手眼外参漂移及五轴零偏](assets/figures/fig4_handeye_drift_offsets.png)
 
-*联合 BA 估计的装夹平移漂移为 2.965 mm，拆装前后五轴融合零偏符号一致，最大差值为 0.049°。*
+*联合 BA 估计的装夹平移漂移为 2.965 mm，拆装前后五轴融合零偏符号一致，最大差值为 0.049°（误差棒为最终融合 $\pm 1\sigma$ 形式标准差）。*
 
 各轴融合值的跨次差异约为 0.01°–0.05°，均高于最终单次拟合的形式标准差（$1\sigma$ 为 0.0038°–0.0066°）。装夹变化、温漂等未建模系统误差仍可能影响估计，J5/J6 与负载质心的耦合仍需独立核验。J1/J7 不可观测，保持零修正。
 
@@ -167,8 +167,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 相对基线，完整补偿使七轴 RMSE **降低 39.8%**、法兰平移 RMSE **降低 70.0%**、换向峰值 **降低 38.4%**。单独登记负载已使法兰 RMSE 降低 68.1%。加入零偏后七轴误差继续减小，但法兰 RMSE 和静止抖动一度升高。四组均未出现任一轴指令达到力矩限值 95% 的采样点。
 
-![逐项启用负载、零偏与摩擦补偿后的关节、法兰与换向误差](assets/figures/fig3_closed_loop_ablation_light.png#gh-light-mode-only)
-![逐项启用负载、零偏与摩擦补偿后的关节、法兰与换向误差](assets/figures/fig3_closed_loop_ablation_dark.png#gh-dark-mode-only)
+![逐项启用负载、零偏与摩擦补偿后的关节、法兰与换向误差](assets/figures/fig3_closed_loop_ablation.png)
 
 *逐项叠加补偿后，七轴跟踪 RMSE 较基线降低 39.8%，四组力矩饱和率均为零，跟踪结果仅供诊断。*
 
