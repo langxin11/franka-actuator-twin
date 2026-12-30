@@ -1,0 +1,72 @@
+site_name: franka-actuator-twin
+site_description: Franka 执行器动力学辨识、手眼标定与 MuJoCo 数字孪生
+hooks:
+  - scripts/mkdocs_hooks.py
+watch:
+  - README.md
+
+nav:
+  - 首页: index.md
+  - 系统设计:
+      - 架构与数据契约: architecture.md
+      - 系统辨识与验证协议: identification-plan.md
+      - 开发路线与验收: roadmap.md
+  - 实验指南:
+      - Panda 回环仿真与预览: panda-server.md
+      - M1 离线实验: m1-offline-experiment.md
+      - M2 标定与评测: m2-calibration-and-eval.md
+      - M3 手眼标定与 M4 运行时: m3-handeye-and-runtime.md
+  - 真机操作与实测:
+      - 安全与操作手册: real-robot-sop.md
+      - 标定与闭环实测报告: real-robot-results.md
+
+theme:
+  name: material
+  language: zh
+  font: false
+  palette:
+    - scheme: default
+      primary: teal
+      toggle:
+        icon: material/weather-night
+        name: 切换至深色模式
+    - scheme: slate
+      primary: teal
+      toggle:
+        icon: material/weather-sunny
+        name: 切换至浅色模式
+  features:
+    - navigation.sections
+    - navigation.expand
+    - navigation.footer
+    - toc.follow
+    - content.code.copy
+    - search.highlight
+
+plugins:
+  - search:
+      lang: [zh, en]
+
+markdown_extensions:
+  - toc:
+      permalink: true
+      permalink_title: 本节链接
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+
+validation:
+  links:
+    anchors: warn
+
+extra_css:
+  - https://cdn.jsdelivr.net/npm/katex@0.19.5/dist/katex.min.css
+  - stylesheets/extra.css
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/katex@0.19.5/dist/katex.min.js
+  - javascripts/katex.js

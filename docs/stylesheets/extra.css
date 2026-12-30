@@ -1,0 +1,35 @@
+:root {
+  --md-text-font: system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+.md-typeset h1 {
+  color: var(--md-default-fg-color);
+}
+
+.md-typeset {
+  line-height: 1.8;
+  line-break: strict;
+}
+
+.md-typeset table:not([class]) {
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+.md-typeset .katex {
+  font-size: 1.08em;
+}
+
+.md-typeset .katex-display {
+  overflow-x: auto;
+  padding-block: 0.4em;
+}
+
+.md-typeset .diagram-scroll {
+  overflow-x: auto;
+}
+
+.md-typeset .diagram-scroll .mermaid {
+  min-width: 50rem;
+}

@@ -179,3 +179,12 @@ uv run --no-sync franka-twin handeye capture --profile configs/dm4310_d435i.yaml
 - [系统辨识方案（控制延迟、M0–M5 摩擦模型、负载与关节零偏）](docs/identification-plan.md)
 - [开发路线与验收条件（M1–M4）](docs/roadmap.md)
 - [真机安全与操作手册](docs/real-robot-sop.md)
+
+### 静态文档站（本地预览与构建）
+
+在仓库根目录运行第一条命令，打开终端显示的地址即可预览。按 `Ctrl+C` 停止预览后，运行第二条命令检查链接并生成 `site/`。
+
+```bash
+uv run --extra docs mkdocs serve
+uv run --extra docs mkdocs build --strict
+```
