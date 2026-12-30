@@ -51,12 +51,16 @@ def build_parser() -> argparse.ArgumentParser:
     preview = sub.add_parser("preview", help="Audit and replay joint targets offline in a browser.")
     preview.add_argument("--profile", default="configs/dm4310_d435i.yaml")
     preview.add_argument(
-        "--tool-mjcf", type=Path, metavar="XML",
+        "--tool-mjcf",
+        type=Path,
+        metavar="XML",
         help="Mount this tool MJCF at the flange in place of the profile tool.",
     )
     source = preview.add_mutually_exclusive_group()
     source.add_argument(
-        "--stages", nargs="+", default=["dwells", "fourier", "wrist"],
+        "--stages",
+        nargs="+",
+        default=["dwells", "fourier", "wrist"],
         choices=["ready", "step", "dwells", "fourier", "wrist", "chirp", "all"],
         help="Ordered collect stages (default: dwells fourier wrist).",
     )
@@ -76,7 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     preview.add_argument("--port", type=int, default=8765, help="Preferred web port (8765).")
     preview.add_argument("--strict-port", action="store_true", help="Fail if the port is busy.")
-    preview.add_argument("--check-only", action="store_true", help="Audit without launching Studio.")
+    preview.add_argument(
+        "--check-only", action="store_true", help="Audit without launching Studio."
+    )
 
     p_doc = sub.add_parser(
         "doctor",
@@ -234,6 +240,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Authorize writing collision thresholds on connection.",
     )
     p_ab.add_argument("--overwrite", action="store_true", help="Replace existing condition Runs.")
+    p_ab.add_argument(
+        "--verify-reference",
+        action="store_true",
+        help="Offline --score-dir only: causally align and verify references via control-law inversion.",
+    )
 
     p_cal = sub.add_parser(
         "calibrate",
@@ -247,8 +258,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(FRICTION_MODELS.keys()),
         choices=list(FRICTION_MODELS.keys()),
     )
-    p_cal.add_argument("--no-neural", action="store_true", help="Skip M5 PyTorch neural friction training.")
-    p_cal.add_argument("--full-inertia", action="store_true", help="Fit full 6D COM inertia from dynamic tau_J.")
+    p_cal.add_argument(
+        "--no-neural", action="store_true", help="Skip M5 PyTorch neural friction training."
+    )
+    p_cal.add_argument(
+        "--full-inertia", action="store_true", help="Fit full 6D COM inertia from dynamic tau_J."
+    )
     p_cal.add_argument("--no-plot", action="store_true", help="Skip generating M2 figures.")
     p_cal.add_argument(
         "--delay-override",
@@ -268,14 +283,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Estimate per-joint constant torque intercept bias on training windows.",
     )
 
-    p_eval = sub.add_parser("eval", help="Compare a calibration with bare-arm M0 on a held-out Run.")
+    p_eval = sub.add_parser(
+        "eval", help="Compare a calibration with bare-arm M0 on a held-out Run."
+    )
     p_eval.add_argument("--run", required=True, type=Path, help="Run v2 directory.")
-    p_eval.add_argument("--params", required=True, type=Path, help="Path to calibrated_params.json.")
+    p_eval.add_argument(
+        "--params", required=True, type=Path, help="Path to calibrated_params.json."
+    )
     p_eval.add_argument("--output", required=True, type=Path, help="Evaluation report directory.")
     p_eval.add_argument("--plot", action="store_true", help="Save comparison figures.")
+    p_eval.add_argument(
+        "--verify-reference",
+        action="store_true",
+        help="Causally align and verify per-tick references via control-law inversion before L3 replay.",
+    )
 
     p_export = sub.add_parser("export-load", help="Export Desk, URDF and MJCF payload values.")
-    p_export.add_argument("--params", required=True, type=Path, help="Path to calibrated_params.json.")
+    p_export.add_argument(
+        "--params", required=True, type=Path, help="Path to calibrated_params.json."
+    )
     p_export.add_argument("--output", required=True, type=Path, help="Deployment file directory.")
     p_export.add_argument("--tool-name", default="calibrated_tool", help="MJCF tool body name.")
 
@@ -284,8 +310,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Identify joint angle zero-offsets from gravity dwells and/or handeye.",
     )
     p_off.add_argument("--dwell-run", default=None, help="Bare dwell Run v2 directory.")
-    p_off.add_argument("--loaded-dwell-run", default=None, help="Optional loaded dwell Run v2 directory.")
-    p_off.add_argument("--handeye-session", default=None, help="Eye-in-Hand ChArUco session directory.")
+    p_off.add_argument(
+        "--loaded-dwell-run", default=None, help="Optional loaded dwell Run v2 directory."
+    )
+    p_off.add_argument(
+        "--handeye-session", default=None, help="Eye-in-Hand ChArUco session directory."
+    )
     p_off.add_argument("--model", default="panda", choices=["panda", "fr3"])
     p_off.add_argument("--output", required=True, help="Output JSON/report directory.")
 
@@ -357,10 +387,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip returning to profile ready_deg after completing 'handeye auto'.",
     )
-    p_he.add_argument("--settle-s", type=float, default=0.5, help="Stationary polling window in seconds.")
-    p_he.add_argument("--min-corners", type=int, default=12, help="Minimum ChArUco corners per frame.")
-    p_he.add_argument("--width", type=int, default=None, help="Optional color stream width override.")
-    p_he.add_argument("--height", type=int, default=None, help="Optional color stream height override.")
+    p_he.add_argument(
+        "--settle-s", type=float, default=0.5, help="Stationary polling window in seconds."
+    )
+    p_he.add_argument(
+        "--min-corners", type=int, default=12, help="Minimum ChArUco corners per frame."
+    )
+    p_he.add_argument(
+        "--width", type=int, default=None, help="Optional color stream width override."
+    )
+    p_he.add_argument(
+        "--height", type=int, default=None, help="Optional color stream height override."
+    )
     p_he.add_argument(
         "--no-save-images",
         action="store_true",
@@ -384,8 +422,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sim.add_argument("--delay", type=int, default=2, help="Ground-truth latency in 1 kHz ticks.")
     p_sim.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
-    p_sim.add_argument("--no-plot", action="store_true", help="Skip generating matplotlib/maniplot figures.")
-    p_sim.add_argument("--no-save-runs", action="store_true", help="Skip writing synthetic v2 Run directories.")
+    p_sim.add_argument(
+        "--no-plot", action="store_true", help="Skip generating matplotlib/maniplot figures."
+    )
+    p_sim.add_argument(
+        "--no-save-runs", action="store_true", help="Skip writing synthetic v2 Run directories."
+    )
     return parser
 
 
@@ -432,13 +474,22 @@ def _cmd_doctor(
             except ValueError as exc:
                 logger.error(f"  [REJECTED] {exc}")
                 return 2
-        elif not approve_collision_behavior:
-            logger.error(
-                "  [REFUSED] Connecting to real hardware via franky.Robot(host) writes default "
-                "collision thresholds. Re-run with explicit --approve-collision-behavior only "
-                "when authorized on site."
+        else:
+            from franka_twin.robot.netdiag import inspect_fci_network
+
+            net = inspect_fci_network(host)
+            print_status_table(
+                f"FCI network check · {host} (read-only)",
+                ("Check", "Status", "Details"),
+                net.rows,
             )
-            return 2
+            if not approve_collision_behavior:
+                logger.error(
+                    "  [REFUSED] Connecting to real hardware via franky.Robot(host) writes default "
+                    "collision thresholds. Re-run with explicit --approve-collision-behavior only "
+                    "when authorized on site."
+                )
+                return 2
 
         from franka_twin.robot import FrankaClient
 
@@ -494,8 +545,10 @@ def _motion_confirmation(sim: bool, yes: bool) -> Callable[[str], bool]:
 
     confirm_fn = default_interactive_confirm
     if sim:
-        confirm_fn = (lambda _summary: True) if yes else partial(
-            default_interactive_confirm, require_keyword=None
+        confirm_fn = (
+            (lambda _summary: True)
+            if yes
+            else partial(default_interactive_confirm, require_keyword=None)
         )
     return confirm_fn
 
@@ -686,10 +739,26 @@ def _cmd_collect(
         console.rule("Next steps", style="green")
     if res.skipped_stages:
         cmd = [
-            "franka-twin", "collect", "--execute", "--resume", "--session", session,
-            "--profile", profile_path, "--host", target_host, "--stages", *stages,
-            "--load-state", load_state, "--fourier-amplitude", str(fourier_amplitude),
-            "--velocity-scale", str(velocity_scale), "--accel-scale", str(accel_scale),
+            "franka-twin",
+            "collect",
+            "--execute",
+            "--resume",
+            "--session",
+            session,
+            "--profile",
+            profile_path,
+            "--host",
+            target_host,
+            "--stages",
+            *stages,
+            "--load-state",
+            load_state,
+            "--fourier-amplitude",
+            str(fourier_amplitude),
+            "--velocity-scale",
+            str(velocity_scale),
+            "--accel-scale",
+            str(accel_scale),
         ]
         cmd.append("--sim" if sim else "--approve-collision-behavior")
         if fourier_window != "sin4":
@@ -702,7 +771,9 @@ def _cmd_collect(
     if res.saved_runs:
         console.print(
             f"franka-twin calibrate --session {quote(session)} --output outputs/calibration",
-            markup=False, highlight=False, soft_wrap=True,
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
         )
     return 0
 
@@ -769,7 +840,12 @@ def _cmd_ablation(args: argparse.Namespace) -> int:
         params = CalibratedParameters.from_json(args.params) if args.params else None
         recorded = next(iter(runs.values())).meta.get("robot_model")
         model = args.model or recorded or (params.robot_model if params else "panda")
-        report = compare_ablation_runs(runs, RigidBodyModel(model), params=params)
+        report = compare_ablation_runs(
+            runs,
+            RigidBodyModel(model),
+            params=params,
+            verify_reference=bool(getattr(args, "verify_reference", False)),
+        )
         write_ablation_report(output, report)
 
     rows = []
@@ -832,10 +908,14 @@ def _cmd_calibrate(
     return 0
 
 
-def _cmd_eval(run: Path, params: Path, output: Path, plot: bool) -> int:
+def _cmd_eval(
+    run: Path, params: Path, output: Path, plot: bool, *, verify_reference: bool = False
+) -> int:
     from franka_twin.sim.report import evaluate_run_against_params, score_cells
 
-    report = evaluate_run_against_params(run, params, output, generate_plots=plot)
+    report = evaluate_run_against_params(
+        run, params, output, generate_plots=plot, verify_reference=verify_reference
+    )
     coverage = report["coverage"]
     print_kv_panel(
         "Offline evaluation",
@@ -1071,8 +1151,10 @@ def _cmd_preview(args: argparse.Namespace) -> int:
         transform = np.eye(4)
         transform[:3, 3] = xyz
         board_spec = dict(
-            squares_x=board.squares_x, squares_y=board.squares_y,
-            square_length_m=board.square_length_m, T_base_board=transform,
+            squares_x=board.squares_x,
+            squares_y=board.squares_y,
+            square_length_m=board.square_length_m,
+            T_base_board=transform,
         )
         print(f"Visual board at {xyz.tolist()} m (excluded from collision checks).")
 
@@ -1092,7 +1174,11 @@ def _cmd_preview(args: argparse.Namespace) -> int:
     passed = print_clearance_table(reports, label=profile.name)
     if not args.check_only:
         run_trajectory_web_preview(
-            model, segments, reports, port=args.port, strict_port=args.strict_port,
+            model,
+            segments,
+            reports,
+            port=args.port,
+            strict_port=args.strict_port,
             tool_qpos=tool_qpos,
         )
     return 0 if passed else 1
@@ -1557,7 +1643,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command in ("eval", "export-load"):
         try:
             if args.command == "eval":
-                return _cmd_eval(args.run, args.params, args.output, args.plot)
+                return _cmd_eval(
+                    args.run,
+                    args.params,
+                    args.output,
+                    args.plot,
+                    verify_reference=bool(getattr(args, "verify_reference", False)),
+                )
             return _cmd_export_load(args.params, args.output, args.tool_name)
         except (ValueError, OSError, RuntimeError) as exc:
             logger.error("%s", exc)

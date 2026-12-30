@@ -77,7 +77,7 @@ $$
 
 - **L1** 在记录状态上评估力矩残差。
 - **L2** 用记录的命令做开环回放。遇到短时 FCI 丢包，按时钟缺口分块，在所有具备足够命令历史和连续样本的块内取完整 1 s 窗，统计 100、500、1000 ms 端点误差。窗口和预热历史均不跨缺口。`full_valid_duration_s` 仍按最长连续块的整段回放计算，不累加各块时长。
-- **L3** 在最长可用连续块上用控制器和参考轨迹闭环回放。采集程序停机后从运动安全参数读取每拍力矩增量上限 `max_delta_tau`，写入 Run 的 `meta.json`，读取不到该参数时记录 1.0 N·m/拍。回放按该字段重建控制器，若记录中缺少字段则回退到 10.0 N·m/拍，须另核对当时限幅。先看 `scorable`、`reason` 和 `reference_sync_verified`，缺少可靠参考时不能据此判断闭环改善。
+- **L3** 在最长可用连续块上用控制器和参考轨迹闭环回放。新采集的跟踪 Run 会在落盘前通过 [ref_sync.py](../src/franka_twin/robot/ref_sync.py) 记录完整发布参考历史并执行控制律反演因果对时，通过严格残差与 $\pm 2$ 拍时序敏感度检验后置 `reference_sync_verified = true`，同时保存真实 `max_delta_tau`（读取不到时记录 1.0 N·m/拍）。对早期未验证归档，可在 `eval` 时传入 `--verify-reference` 离线对齐参考并按 1.0 N·m/拍重建控制器（不修改原始 Run）；未传 `--verify-reference` 且缺少 `max_delta_tau` 时沿用兼容回退 10.0 N·m/拍。先看 `scorable`、`reason` 和 `reference_sync_verified`，缺少可靠参考时不能据此判断闭环改善。
 
 ## 3. 运行方式与结果解读
 
@@ -117,10 +117,10 @@ uv run franka-twin calibrate --session outputs/real_final_loaded_session --outpu
 
 ```bash
 uv run franka-twin eval --run outputs/real_final_loaded_session/06_fourier_test_final \
-  --params outputs/real_cal/calibrated_params.json --output outputs/real_eval --plot
+  --params outputs/real_cal/calibrated_params.json --verify-reference --output outputs/real_eval --plot
 ```
 
-查看 `eval_report.json` 和 `report.md`，先查数据覆盖范围、连续性、窗口完成率和告警，再比较误差。可选 `--plot` 在 `figures/` 下生成对比图。
+查看 `eval_report.json` 和 `report.md`，先查数据覆盖范围、连续性、窗口完成率、`Reference sync` 核验结果和告警，再比较误差。可选 `--plot` 在 `figures/` 下生成对比图。
 
 ### 3.2 导出负载（`export-load`）
 

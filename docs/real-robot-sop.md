@@ -2,7 +2,7 @@
 
 [架构与数据](architecture.md) · [辨识协议](identification-plan.md) · [开发路线与验收](roadmap.md)
 
-> **未经独立安全核查、离线预演与现场人工授权，禁止执行真机采集或参数部署。** `v0.1.0` 已实现纯力矩白名单、`stride=1` 工具碰撞预检、防双倍负载联锁与五态停机保护并完成 Panda 首轮受控实测，但主机侧周期性缺拍与正式核准（`approved: true`）部署包仍待闭环，任何既有实测记录均不授予新的操作或部署许可。下文现场步骤仅供受训、获授权的操作员使用，以本机版本的[厂商手册](https://franka.de/documents)、现场风险评估和已验证的安全回路为准。任一项未确认就停在该步。
+> **未经独立安全核查、离线预演与现场人工授权，禁止执行真机采集或参数部署。** `v0.1.0` 已实现纯力矩白名单、`stride=1` 工具碰撞预检、防双倍负载联锁与五态停机保护并完成 Panda 首轮受控实测，但正式核准（`approved: true`）部署包与 6D 惯量独立核验仍待闭环，任何既有实测记录均不授予新的操作或部署许可。下文现场步骤仅供受训、获授权的操作员使用，以本机版本的[厂商手册](https://franka.de/documents)、现场风险评估和已验证的安全回路为准。任一项未确认就停在该步。
 >
 > **有人员危险、意外接触或失控趋势时，立即触发工作站已验证的物理急停，禁止进入危险区。** 不等待 Python、日志或软件停机。外部激活装置、键盘中断、网络断开和 `TorqueStopMotion` 均不能代替急停。危险解除和复位见[第 7 节](#7-停止急停与错误恢复)。[FCI 设备与启动说明](https://frankarobotics.github.io/docs/doc/libfranka/docs/getting_started.html)
 
@@ -12,7 +12,7 @@
 
 | 检查对象 | 当前事实 | 放行前应满足 |
 |---|---|---|
-| 连接 | [CLI](../src/franka_twin/cli.py) 的 `doctor --host` 和[裸臂检查脚本](../examples/check_panda.py)的带地址模式都会构造 [FrankaClient](../src/franka_twin/robot/client.py)。默认传入 `default_torque_threshold=20.0`（N·m）与 `default_force_threshold=30.0`（N）。现场批准值需单独核对。 | **连接会写入碰撞行为**。连接前核准设备、碰撞参数及写入影响，无法保证时不连接。 |
+| 连接 | [CLI](../src/franka_twin/cli.py) 的 `doctor --host` 会先执行 100% 只读的 FCI 链路自检（路由、`1000 Mb/s` 速率、网卡 EEE 与 `:443` Desk 活跃会话），随后才在传入 `--approve-collision-behavior` 时构造 [FrankaClient](../src/franka_twin/robot/client.py)（[裸臂检查脚本](../examples/check_panda.py)的带地址模式同样会构造客户端），默认传入 `default_torque_threshold=20.0`（N·m）与 `default_force_threshold=30.0`（N）。现场批准值需单独核对。 | **连接会写入碰撞行为**。未传 `--approve-collision-behavior` 时 `doctor --host` 只打印只读网络检查后安全退出；正式连接前须核准设备、碰撞参数及写入影响。 |
 | 状态 | [read_snapshot](../src/franka_twin/robot/client.py) 已按安装版绑定读取 `robot.has_errors`、`current_errors`、`last_motion_errors` 及各命名标志 | 离线回归已覆盖有错、无错两种状态；现场仍需在首连时复核 |
 | 采集 | [TorqueRunRecorder](../src/franka_twin/robot/recorder.py) 已按 `O_T_EE.matrix.ravel(order="F")` 转换并校验首帧、末帧、1 kHz 连续性与回调异常 | 现场首段采集前仍需在回环或低动态试跑确认无缺拍、无溢出 |
 | 运动 | `move_joints_torque` 已分离 `recover_from_errors()`，强制启用 `stride=1` 预检、工具碰撞盒、官方速度/加速度缩放、五态停止状态机与停后静止核验 | 每次启动仍须人工核对起点、目标、增益、净空与急停 |
@@ -187,8 +187,8 @@ uv run --no-sync franka-twin preview --profile configs/dm4310_d435i.yaml \
 
 - [ ] 确认急停、安全输入和现场防护已按本机手册测试有效，控制人员在危险区外，急停随手可及。清场并检查基座、工具紧固、夹爪开度、相机、线缆余量、桌面及全路径净空。考虑停机后夹持物或工具失去供电的危险。
 - [ ] 更换工装前执行现场停机和能量隔离程序，确认不会意外启动或下落。安装后复核实物、序列号、称重和几何。禁止带电接线或带运动会话换装。
-- [ ] 工作站使用专用有线链路，优先直连 **Control 控制箱的 LAN 口**，避开机械臂基座的管理网口、Wi-Fi、转发和共享繁忙网络。核对静态地址、子网与路由，停止其他 FCI 客户端。见 [FCI 网络要求](https://frankarobotics.github.io/docs/doc/libfranka/docs/system_requirements.html)。
-- [ ] 按铭牌和 Desk 核对目标、系统版本、已安装的 FCI 功能、控制权和安全配置。备份当前末端、负载、工具坐标及相关设置。先选定下表的一种方案，再由有权人员在安全状态下配置 Desk。
+- [ ] 工作站使用专用有线链路，优先直连 **Control 控制箱的 LAN 口**，避开机械臂基座的管理网口、Wi-Fi、转发和共享繁忙网络。连接机械臂前运行只读检查 `uv run --no-sync franka-twin doctor --host <robot_ip>`（不传 `--approve-collision-behavior` 不会连接机器人），核对：链路速率为 **`1000 Mb/s`**（防止网线或重启后静默降速为 `100 Mb/s`）、网卡 **`EEE disabled`**（否则执行 `sudo ethtool --set-eee <dev> eee off`），并停止其他 FCI 客户端。见 [FCI 网络要求](https://frankarobotics.github.io/docs/doc/libfranka/docs/system_requirements.html)。
+- [ ] 按铭牌和 Desk 核对目标、系统版本、已安装的 FCI 功能、控制权和安全配置。备份当前末端、负载、工具坐标及相关设置。先选定下表的一种方案，再由有权人员在安全状态下配置 Desk。在激活 FCI 后（FER 保持单点确认状态或确认本机版本允许断开界面后），关闭多余的浏览器 Franka Desk 标签页，确认 `doctor --host <robot_ip>` 中活跃 `:443` 连接数为 `0`（实测保持 Desk 网页连接会使控制箱 101 ms 周期性缺拍峰值由 3 ms 放大至 4–5 ms；详见[实机报告第 7 节](real-robot-results.md#7-已知局限与后续优化方向)）。控制期间禁止对板载 `e1000e` 网卡开启 `tcpdump -j adapter_unsynced` 硬件时间戳抓包，以免驱动锁阻塞触发 `communication_constraints_violation`。
 
 ### 4.2 三个质量必须一起看
 
@@ -295,7 +295,7 @@ uv run --no-sync franka-twin export-load --params outputs/real_cal/calibrated_pa
 | `IncompatibleVersionException` | 对照 Desk 和第 2 节检查 Robot Server、索引、锁文件、wheel 后缀与导入位置。模拟器也要核对协议。不要为绕过版本错误升级现场固件 |
 | `NetworkException`、连接超时或被占用 | 核对 Control 网口、地址与路由、FCI 功能、Desk 控制权、FER 弹窗及其他客户端。停止并核实前次会话状态 |
 | `RealtimeException` 或实时优先级设置失败 | 查运行内核、会话组、软硬限制和服务或容器权限。不得以 `Ignore` 重连真机 |
-| `communication_constraints_violation`、成功率下降 | 查调度抖动、网卡、共享网络、CPU 负载和回调耗时。对照 `t_abs`、`dt` 与机器人毫秒。空闲时成功率可为 0，控制期间也不能只靠成功率证明日志完整 |
+| `communication_constraints_violation`、成功率下降 | 先运行只读 `franka-twin doctor --host <robot_ip>` 检查网口是否降速至 `100 Mb/s`、网卡 EEE 是否重新开启以及是否有浏览器 Desk `:443` 活跃会话或硬件时间戳抓包；再查调度抖动、共享网络、CPU 负载和回调耗时。对照 `t_abs`、`dt` 与机器人毫秒。空闲时成功率可为 0，控制期间也不能只靠成功率证明日志完整 |
 | `joint_reflex`、`cartesian_reflex`、关节或力矩异常 | 先停止，查真实接触、线缆、末端质量与坐标、姿态、增益和限幅。禁止提高碰撞阈值、关闭保护或原样重试 |
 | 无法保持、腕部抖动、漂移或工具突然下沉 | 立即按第 7 节判断危险。复核实物与三质量、控制模式、科氏开关、补偿符号和角度单位。退出未获准的三零带载工况 |
 | 三零守卫或防重计守卫失败 | 逐项记录 `m_ee`、`m_load`、`m_total`。核对 Desk 与附加载荷来源。禁止删除守卫、改大容差或直接开启 `allow_nonzero` |

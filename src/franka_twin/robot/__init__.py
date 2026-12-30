@@ -32,7 +32,9 @@ from franka_twin.robot.excite import (
     quintic_blend,
     validate_joint_trajectory,
 )
+from franka_twin.robot.netdiag import FCINetworkReport, inspect_fci_network
 from franka_twin.robot.recorder import TorqueRunRecorder
+from franka_twin.robot.ref_sync import ReferenceSyncReport, align_and_verify_reference
 from franka_twin.robot.runtime import CalibratedFrankaRuntime, CalibratedParameters
 from franka_twin.robot.safety import (
     ALLOWED_TORQUE_MOTIONS,
@@ -79,10 +81,14 @@ __all__ = [
     "CalibratedFrankaRuntime",
     "CalibratedParameters",
     "ExcitationPlan",
+    "FCINetworkReport",
     "FrankaClient",
     "PayloadSpec",
+    "ReferenceSyncReport",
     "RobotSnapshot",
     "TorqueRunRecorder",
+    "align_and_verify_reference",
+    "inspect_fci_network",
     "assert_bare_desk_load",
     "assert_no_double_load",
     "build_resting_torque_step_profile",

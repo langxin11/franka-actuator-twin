@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [M2 标定与评测](m2-calibration-and-eval.md) · [M3 手眼与 M4 运行时](m3-handeye-and-runtime.md) · [真机 SOP](real-robot-sop.md)
 
-**裸臂辨识的摩擦模型能否用于带载运动？** 在本次 Panda 终测中，裸臂 M2 只补入配对负载，100 ms 开环端点误差为 **0.16402°**，接近用带载数据重新拟合的 **0.16264°**。另一次四组真机对照中，完整补偿相对基线的七轴跟踪 RMSE 降低 **39.8%**。第 4 节衡量模型回放精度，第 6 节衡量实机跟踪表现。
+**裸臂辨识的摩擦模型能否用于带载运动？** 在本次 Panda 终测中，裸臂 M2 只补入配对负载，100 ms 开环端点误差为 **0.16402°**，接近用带载数据重新拟合的 **0.16264°**。另一次四组真机对照经控制律反演逐拍参考对时核验后，完整补偿相对基线的七轴跟踪 RMSE 降低 **39.9%**（原始未对时记录为 39.8%）。第 4 节衡量模型回放精度，第 6 节衡量实机跟踪表现。
 
 ## 1. 实验配置与激励工况
 
@@ -45,7 +45,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 两次标定均只用慢、快训练段拟合，在 `val_select` 上先检查 1 s 窗是否全部完成，再依次比较七轴 L1 和 1 s L2。**MuJoCo 原生 M2 两次入选**，验证集 L1 分别为 0.32937 和 0.32975 N·m。下表仅列 `test_final`，沿用原报告精度。
 
 - **L1** 为力矩残差 RMSE。**L2** 为开环回放在各时刻的端点 MAE，窗口不跨时钟缺口，缺少完整结果记为“—”。
-- **L3** 为最长可用连续块内闭环仿真与实测关节位置的 RMSE。两组终测均未记录 `max_delta_tau`，回放按 10.0 N·m/拍重建限幅。参考时序也未独立核验，回放值仅供诊断。
+- **L3** 为最长可用连续块内闭环仿真与实测关节位置的 RMSE。以下汇总表保留原始归档报告口径（归档时未记录 `max_delta_tau`，回放按 10.0 N·m/拍重建限幅）。现已提供 `--verify-reference` 控制律反演逐拍对时与 `max_delta_tau=1.0 N·m/拍` 复核（见下文与第 6 节）：裸臂与跨负载终测均以 **0.00000 N·m** 最大残差通过逐拍核验，复核后的 L3 分别为 **0.029777°**（裸臂 M2）与 **0.03549°**（跨负载 M2），与下表偏差均小于 0.002°。
 
 ### 裸臂终测（`real_final_bare_cal`）
 
@@ -99,7 +99,7 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 | Nominal | 1.6062 | 2.5758 | 1.511 | 3.8948 | 0.77517 | 1.0601 | 0.47655 |
 | Calibrated | 0.32985 | 0.71951 | 0.46191 | 0.44759 | 0.14029 | 0.12775 | 0.075947 |
 
-跨负载模型在七个关节上均降低了 L1，残差仍以 J2 最大。8.648 s 内有 11 处时钟缺口。L2 的 10 个可用连续块中，4 个足够长。标定模型覆盖 **4/4 个合格块，完成 5/5 个一秒窗**，端点 MAE 为 **1.9471°**。基线仿真在 J6 或 J7 越限，500 ms 和 1 s 均完成 0/5 窗。
+跨负载模型在七个关节上均降低了 L1，残差仍以 J2 最大。8.648 s 内有 11 处时钟缺口。L2 的 10 个可用连续块中，4 个足够长。标定模型覆盖 **4/4 个合格块，完成 5/5 个一秒窗**，端点 MAE 为 **1.9471°**。基线仿真在 J6 或 J7 越限，500 ms 和 1 s 均完成 0/5 窗。对同一归档追加 `--verify-reference` 复核时，全部 7,987 个跟踪拍对齐 227 拍（2.84%）异步回调竞态后，力矩律残差 p99 与最大值均为 **0.00000 N·m**，按 1.0 N·m/拍真实限幅复算的七轴 L3 为 **0.03549°**（基线 `0.26683°`）。
 
 ## 5. 手眼标定与关节零偏
 
@@ -171,11 +171,26 @@ Franka Panda（Server 5）使用 `franky-control 2.1.0+libfranka.0.9.2`、`PREEM
 
 *逐项叠加补偿后，七轴跟踪 RMSE 较基线降低 39.8%，四组力矩饱和率均为零，跟踪结果仅供诊断。*
 
-**评分边界。** 四组 1 kHz 记录均有缺口，参考时序未经独立验证，跟踪得分仅供诊断。法兰误差由降采样关节角经正运动学计算，未用外部仪器测量。消融段缺少配对停留，无法评估双向停点误差。
+**逐拍参考对时核验与评分边界。** 使用 `franka-twin ablation --score-dir outputs/real_ablation_050 --verify-reference` 对四组归档执行控制律反演对时（`compensate_coriolis=True`，含负载刚体模型与真实 1.0 N·m/拍限幅），全部 4 组均通过严格容差与 $\pm 2$ 拍时序敏感度检验：
+
+| 条件 | 控制律核验 | 对齐竞态拍数 | 对齐后 p99 / max（N·m） | 核验后七轴 RMSE（°） | 核验后法兰 RMSE（mm） |
+|---|---|---:|---:|---:|---:|
+| `baseline` | 通过 | 280 / 8,967（3.12%） | 0.00551 / 0.00603 | 0.3108 | 5.493 |
+| `payload` | 通过 | 269 / 8,985（2.99%） | 0.00674 / 0.00773 | 0.2316（−25.5%） | 1.748（−68.2%） |
+| `payload_offset` | 通过 | 177 / 8,976（1.97%） | 0.00667 / 0.00729 | 0.2247（−27.7%） | 1.865（−66.1%） |
+| `payload_offset_friction` | 通过 | 238 / 8,947（2.66%） | 0.00679 / 0.00736 | **0.1869（−39.9%）** | **1.643（−70.1%）** |
+
+核验后的七轴改善率为 **39.9%**、法兰平移改善率为 **70.1%**，与上表原始诊断值之差不足 `0.0006°`，确认了此前消融结论不受异步回调竞态影响。其余边界保持不变：四组 1 kHz 记录均存在控制箱侧缺口；法兰误差由降采样关节角经正运动学计算，未用外部仪器测量；消融段缺少配对停留，无法评估双向停点误差。
 
 ## 7. 已知局限与后续优化方向
 
-- **主机侧 FCI 缺拍。** 按机器人毫秒时钟统计，裸臂、带载傅里叶与消融记录的缺拍率约 0.25%–0.35%，缺口间隔常见约 100 ms 及其倍数。带载傅里叶关闭网卡 EEE 前后分别约 0.25% 和 0.30%，关闭后仍复现。下一步同步核查主机调度、收包时间与参考更新，再做重复对照。
+- **100 ms 周期性 FCI 缺拍定因（已排除主机侧问题）。** 经系统单变量真机排查与离线自环对照，确认 0.25%–0.35% 的约 101 ms 缺拍并非本机软件或网卡缺陷：
+  1. 主机硬件与内核：`hwlatdetect` 30 s（200 µs 阈值）零触发，`rtla timerlat` 空闲最大延迟 220.31 µs，排除 SMI 与实时内核抖动；
+  2. 网卡与调度对照组：在 Panda 10 s 原地纯力矩保持下，先后关闭 `rx-usecs`、`s0ix`、绑定 `IRQ 161` 至 P-core 并提权、禁用深度 C-state、重载 `e1000e`（关闭流控与节能、4096 环），乃至彻底更换为外置 USB 3.0 千兆网卡（ASIX AX88179A，`cdc_ncm`），缺拍率均保持 ~0.34%，且跨 41.8 分钟严格相位锁定于 $P = 101.058\ \mathrm{ms}$（Rayleigh $R = 0.84$）；
+  3. Desk `:443` 关联：`ftrace` 证实缺拍窗口内主机网卡核心 100% 空闲，随后攒包与 `172.16.1.2:443` 发往浏览器的 10 Hz HTTPS 报文同微秒到达；关闭浏览器 Franka Desk 页面（活跃 `:443` 连接 21 → 0）后，缺拍率由 0.338%（最大 4–5 ms）降至 **0.189%–0.269%**（最大 3 ms），但 101.058 ms 节拍仍存；
+  4. 无机器人物理线自环终证：将板载 `e1000e` 与 USB 网卡通过原物理网线及 `ip netns` 隔离直连，按与 FCI 完全一致的 2,381 B / 1 kHz UDP 连续压测 10,000 拍，**零丢包、仅 1/10,000 拍超 1 ms（0.010%，最大 1.136 ms），RTT p50 / p99 / p99.9 为 298 / 394 / 443 µs，唤醒 p99 为 9.3 µs，且零 101 ms 周期性**。
+
+  结论：本机工作站（`PREEMPT_RT` + 千兆无 EEE 网卡）状态健康，101.058 ms 残余缺拍源于 **Panda Control Box（Server 5）内部周期性调度**，并在浏览器保持 Desk `:443` 连接时被放大。实测中还捕获了重启后网口静默降速至 100 Mb/s 并重开 EEE 导致的 `communication_constraints_violation`；现已将链路速率、EEE 与活跃 `:443` 会话纳入 `franka-twin doctor --host <robot_ip>` 只读预检，并在 [真机 SOP](real-robot-sop.md#41-接通控制前) 固化激活 FCI 后关闭浏览器 Desk 标签页的要求。
 - **腕部惯量。** 在 `inertia_wrist_train` 的 40 拍窗内，去除干扰项后，力矩冲量残差与先验惯量贡献呈负相关（复算 Pearson $r=-0.357$）。先核查信号对齐、符号和未建模力矩，再用独立腕部轨迹验证，当前保留 `prior_cad_approximate`。
 
 **本地复核。** `outputs/` 已由 Git 忽略。以下命令在含原始会话和报告的仓库根目录离线运行，复算结果写入新的 `outputs/recheck/`。配对会话 `real_final_loaded_session` 汇集裸臂与带载停留、带载四段傅里叶和腕部训练 / 验证 Run。跨负载复算直接读取归档的组合参数。
@@ -187,8 +202,10 @@ uv run --extra neural franka-twin calibrate --session outputs/real_final_loaded_
   --armature-mode default --estimate-bias --delay-override 3 --full-inertia \
   --output outputs/recheck/paired
 uv run franka-twin eval --run outputs/real_loaded_055_noeee/06_fourier_test_final \
-  --params outputs/real_final_cross_eval/cross_load_params.json --output outputs/recheck/cross
-uv run franka-twin ablation --score-dir outputs/real_ablation_050 --output outputs/recheck/ablation
+  --params outputs/real_final_cross_eval/cross_load_params.json \
+  --verify-reference --output outputs/recheck/cross
+uv run franka-twin ablation --score-dir outputs/real_ablation_050 \
+  --verify-reference --output outputs/recheck/ablation
 cat outputs/real_export_load/deploy_summary.md outputs/real_export_load/desk_load.json
 cat outputs/real_export_load/tool_inertial.urdf.xml outputs/real_export_load/tool_body.mjcf.xml
 ```

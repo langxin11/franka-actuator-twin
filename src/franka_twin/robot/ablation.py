@@ -171,14 +171,19 @@ def compare_ablation_runs(
     rb: RigidBodyModel,
     *,
     params: CalibratedParameters | None = None,
+    verify_reference: bool = False,
 ) -> dict[str, Any]:
     """Return JSON-ready metrics and percentage reductions in canonical condition order."""
+    from franka_twin.robot.ref_sync import align_and_verify_reference
+
     if set(runs).difference(ABLATION_CONDITIONS):
         raise ValueError("Unknown ablation condition")
     if params is not None and params.robot_model != rb.robot_model:
         raise ValueError("Robot model mismatch between calibration and scoring model")
     metrics = {}
     warnings = []
+    reference_sync: dict[str, Any] = {}
+    effective_runs: dict[str, RunData] = {}
     for name in ABLATION_CONDITIONS:
         if name not in runs:
             continue
@@ -187,6 +192,14 @@ def compare_ablation_runs(
             raise ValueError(f"Robot model mismatch for {name}")
         if run.meta.get("condition", name) != name:
             raise ValueError(f"Recorded condition does not match {name}")
+        if verify_reference and not run.meta.get("reference_sync_verified", False):
+            run, sync_report = align_and_verify_reference(run, default_max_delta_tau=1.0)
+            reference_sync[name] = sync_report.to_dict()
+            if not sync_report.verified:
+                warnings.append(f"{name} reference sync failed: {sync_report.reason}")
+        elif isinstance(run.meta.get("reference_sync"), dict):
+            reference_sync[name] = dict(run.meta["reference_sync"])
+        effective_runs[name] = run
         offset = mask = None
         if name in _OFFSET_CONDITIONS:
             if params is not None:
@@ -204,7 +217,7 @@ def compare_ablation_runs(
             warnings.append(f"{name} has gaps in the 1 kHz recording.")
         if result.torque_saturation_pct:
             warnings.append(f"{name} reached at least 95% of a joint torque limit.")
-    if any(not run.meta.get("reference_sync_verified", False) for run in runs.values()):
+    if any(not run.meta.get("reference_sync_verified", False) for run in effective_runs.values()):
         warnings.append("Reference timing is unverified. Treat tracking scores as diagnostic.")
     if any(row["num_samples"] > 2000 for row in metrics.values()):
         warnings.append("EE scores use subsampled flange poses for runs longer than 2,000 samples.")
@@ -224,12 +237,15 @@ def compare_ablation_runs(
                 deltas[name][label] = 100 * (1 - row[key] / base[key]) if base[key] else None
     else:
         warnings.append("No baseline recorded. Relative improvements are unavailable.")
-    return {
+    report_out: dict[str, Any] = {
         "conditions": list(metrics),
         "metrics": metrics,
         "deltas_vs_baseline": deltas,
         "warnings": warnings,
     }
+    if reference_sync:
+        report_out["reference_sync"] = reference_sync
+    return report_out
 
 
 def format_reduction(value: float | None) -> str:
@@ -267,6 +283,27 @@ def render_ablation_report_md(report: dict[str, Any]) -> str:
             f"| {stop_text} | {row['torque_saturation_pct']:.2f}% |"
         )
     lines = tracking + diagnostics
+    ref_sync = report.get("reference_sync")
+    if isinstance(ref_sync, dict) and ref_sync:
+        lines.extend(
+            [
+                "",
+                "## Control-law reference sync",
+                "",
+                "| Condition | Verified | Aligned ticks | Aligned p99 (N·m) | Aligned max (N·m) |",
+                "|---|---|---:|---:|---:|",
+            ]
+        )
+        for name in report["conditions"]:
+            rs = ref_sync.get(name)
+            if not isinstance(rs, dict):
+                continue
+            p99 = "—" if rs.get("aligned_p99_err_nm") is None else f"{rs['aligned_p99_err_nm']:.5f}"
+            mx = "—" if rs.get("aligned_max_err_nm") is None else f"{rs['aligned_max_err_nm']:.5f}"
+            lines.append(
+                f"| {name} | {'yes' if rs.get('verified') else 'no'} "
+                f"| {rs.get('aligned_ticks', 0)}/{rs.get('num_checked', 0)} | {p99} | {mx} |"
+            )
     if report["warnings"]:
         lines.extend(["", "## Warnings", ""])
         lines.extend(f"- {warning}" for warning in report["warnings"])

@@ -173,7 +173,9 @@ def default_interactive_confirm(summary: str, *, require_keyword: str | None = "
     style = "red" if require_keyword is not None else "cyan"
     Console().print(Panel(Text(summary), border_style=style))
     if require_keyword is not None:
-        return input(f"Type {require_keyword} to proceed (anything else skips): ") == require_keyword
+        return (
+            input(f"Type {require_keyword} to proceed (anything else skips): ") == require_keyword
+        )
     return input("Proceed with this stage? [y/N]: ").strip().lower() in ("y", "yes", "run")
 
 
@@ -345,10 +347,14 @@ def _build_dwell_schedule(
         target_q = ready_rad + np.deg2rad(off_deg)
         for approach_dir in (1, -1):
             # approach_dir=+1 approaches from below (q < target); -1 approaches from above.
-            q_pre = np.clip(target_q - approach_dir * approach_offset_rad, lower + 0.03, upper - 0.03)
+            q_pre = np.clip(
+                target_q - approach_dir * approach_offset_rad, lower + 0.03, upper - 0.03
+            )
             _append_quintic_segment(q_chunks, dq_chunks, ddq_chunks, cur_q, q_pre, transition_s, dt)
             cur_idx += len(q_chunks[-1])
-            _append_quintic_segment(q_chunks, dq_chunks, ddq_chunks, q_pre, target_q, approach_s, dt)
+            _append_quintic_segment(
+                q_chunks, dq_chunks, ddq_chunks, q_pre, target_q, approach_s, dt
+            )
             cur_idx += len(q_chunks[-1])
             _append_hold_segment(q_chunks, dq_chunks, ddq_chunks, target_q, settle_s, dt)
             cur_idx += len(q_chunks[-1])
@@ -590,7 +596,11 @@ def _stream_trajectory_run(
         t_grid = np.concatenate([np.arange(n_lead, dtype=np.float64) * dt_grid, t_grid + leadin_s])
         if timed_windows is not None:
             timed_windows = [
-                {**w, "t_start": float(w["t_start"]) + leadin_s, "t_end": float(w["t_end"]) + leadin_s}
+                {
+                    **w,
+                    "t_start": float(w["t_start"]) + leadin_s,
+                    "t_end": float(w["t_end"]) + leadin_s,
+                }
                 for w in timed_windows
             ]
     ddq_check = np.zeros_like(q_traj) if ddq_traj is None else ddq_traj
@@ -772,10 +782,30 @@ def _stream_trajectory_run(
             "accel_scale": float(accel_scale),
         }
     )
+    if correct_offset and runtime is not None:
+        run_meta.setdefault("applied_offset_rad", runtime.correct_q(np.zeros(7)).tolist())
     run_data = recorder.to_run_data(run_meta, segments, require_finished=True)
     if correct_offset and runtime is not None:
         # Keep observations raw and store the common kinematic reference for scoring.
         run_data.arrays["q_ref"] = runtime.correct_q(run_data.arrays["q_ref"])
+
+    from franka_twin.robot.ref_sync import align_and_verify_reference
+    from franka_twin.sim.dynamics import RigidBodyModel as _RigidBodyModel
+
+    sync_rb = rb
+    if compensate_coriolis and runtime is not None and load_registration != "none":
+        sync_rb = _RigidBodyModel(rb.robot_model, payload=runtime.params.payload)
+    run_data, sync_report = align_and_verify_reference(
+        run_data,
+        rb_model=sync_rb,
+        reference_history=recorder.reference_history,
+        row_reference_indices=recorder.row_reference_indices,
+    )
+    if sync_report.verified:
+        logger.debug("Reference sync verified for %s: %s", run_dir, sync_report.reason)
+    else:
+        logger.debug("Reference sync unverified for %s: %s", run_dir, sync_report.reason)
+
     save_run(run_dir, run_data, overwrite=overwrite)
     cont_ok = bool(run_data.meta.get("continuity_ok", False))
     tag = "OK" if cont_ok else "WARN: CLOCK GAPS"
@@ -791,7 +821,9 @@ def _stream_trajectory_run(
 
 
 def _write_manifest_atomic(path: Path, payload: dict[str, Any]) -> None:
-    _write_text_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+    _write_text_atomic(
+        path, json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    )
 
 
 def _write_text_atomic(path: Path, content: str) -> None:
@@ -853,7 +885,9 @@ def run_acquisition_campaign(
     session_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = session_dir / "campaign_manifest.json"
     result = CampaignResult(
-        session_dir=session_dir, manifest_path=manifest_path, saved_runs=previous.get("saved_runs", {})
+        session_dir=session_dir,
+        manifest_path=manifest_path,
+        saved_runs=previous.get("saved_runs", {}),
     )
     status = previous.get("stage_status", {})
     manifest = {
@@ -1142,7 +1176,11 @@ def run_acquisition_campaign(
             dwell_src = config.dwell_profile if config.dwell_profile is not None else profile
             raw_dwells = dwell_src.raw.get("dwell_poses_deg", [])
             dwell_poses_deg = np.asarray(raw_dwells, dtype=np.float64)
-            if dwell_poses_deg.ndim != 2 or dwell_poses_deg.shape[1] != 7 or len(dwell_poses_deg) == 0:
+            if (
+                dwell_poses_deg.ndim != 2
+                or dwell_poses_deg.shape[1] != 7
+                or len(dwell_poses_deg) == 0
+            ):
                 raise ValueError(
                     f"Profile {dwell_src.name!r} has no dwell_poses_deg. "
                     "Pass --dwell-profile configs/dm4310_d435i.yaml when running bare dwells."

@@ -87,10 +87,10 @@ uv run franka-twin handeye solve --session outputs/real_handeye_final \
 | `payload_offset` | 再校正可观测轴零偏 |
 | `payload_offset_friction` | 再启用受限的对称摩擦近似，`--friction-discount` 默认 0.5，范围为 (0, 0.85] |
 
-**离线复评分。** `--score-dir` 读取已有条件目录，默认将 `ablation_report.json` 和 `ablation_report.md` 写回该目录，可用 `--output` 另存。报告比较七轴关节与法兰平移 RMSE、换向峰值、静止抖动和饱和率。默认使用记录的零偏，可用 `--params` 指定同一次实验的运行时参数包，`--model` 指定与记录一致的机型。缺基线时无相对改善率，参考未验证时分数仅供诊断。
+**离线复评分与参考对时核验。** `--score-dir` 读取已有条件目录，默认将 `ablation_report.json` 和 `ablation_report.md` 写回该目录，可用 `--output` 另存。报告比较七轴关节与法兰平移 RMSE、换向峰值、静止抖动和饱和率。默认使用记录的零偏，可用 `--params` 指定同一次实验的运行时参数包，`--model` 指定与记录一致的机型。新采集的跟踪 Run 会在落盘前自动执行控制律反演参考对时；对早期未验证归档可追加 `--verify-reference`，在内存中进行因果单调对时并核验力矩律残差与 $\pm 2$ 拍时序敏感度，通过后清除参考未验证告警并在报告中输出 `Control-law reference sync` 核验表（不修改原始 Run 文件）。缺基线时无相对改善率，未验证时分数仅供诊断。
 
 ```bash
-uv run franka-twin ablation --score-dir outputs/real_ablation_050 --output outputs/real_rescore
+uv run franka-twin ablation --score-dir outputs/real_ablation_050 --verify-reference --output outputs/real_rescore
 ```
 
 **执行新对照。** `--execute` 与 `--score-dir` 互斥，必须提供 `--params` 和新的 `--output`。机型、wheel 和配置须匹配。所有条件都要求运行时参数包含显式负载，非基线条件还要求 `approved: true`。

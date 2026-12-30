@@ -47,6 +47,8 @@ class TorqueRunRecorder:
             self._reference_sync_verified = False
             self._reference_updates = 0
             self._reference = {key: np.zeros(7) for key in ("q_ref", "dq_ref", "tau_ff")}
+            self._ref_history: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+            self._row_ref_idx: list[int] = []
             self._overflowed = False
             self._first_tick_seen = False
             self._motion_finished_count = 0
@@ -66,6 +68,18 @@ class TorqueRunRecorder:
     def num_samples(self) -> int:
         with self._lock:
             return len(self._rows)
+
+    @property
+    def reference_history(self) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Ordered snapshots published via ``set_reference`` for causal offline alignment."""
+        with self._lock:
+            return list(self._ref_history)
+
+    @property
+    def row_reference_indices(self) -> list[int]:
+        """Index into ``reference_history`` active when each recorded row ran in Python."""
+        with self._lock:
+            return list(self._row_ref_idx)
 
     def wait_for_finish(self, timeout_s: float = 3.0) -> bool:
         return self._motion_finished_event.wait(timeout_s)
@@ -92,6 +106,13 @@ class TorqueRunRecorder:
                 )
                 self._reference_set = True
                 self._reference_updates += 1
+                self._ref_history.append(
+                    (
+                        self._reference["q_ref"],
+                        self._reference["dq_ref"],
+                        self._reference["tau_ff"],
+                    )
+                )
 
     def on_step(
         self, robot_state: Any, time_step: Any, rel_time: Any, abs_time: Any, command: Any
@@ -143,6 +164,7 @@ class TorqueRunRecorder:
                 if not self._rows:
                     self._first_tick_seen = t_rel == 0 and (t_abs == 0 or abs(t_abs - dt) <= 1e-7)
                 self._rows.append(row)
+                self._row_ref_idx.append(len(self._ref_history) - 1)
                 self._t_robot_ms_from_state &= clock is not None
                 if finished:
                     self._motion_finished_count += 1

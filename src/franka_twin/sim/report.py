@@ -23,13 +23,17 @@ def _controller_from_run_meta(run: RunData, robot_model: str) -> JointImpedanceC
     kp = np.asarray(run.meta["stiffness"], dtype=np.float64)
     kd = np.asarray(run.meta["damping"], dtype=np.float64)
     lower, upper = get_joint_limits(robot_model)  # type: ignore[arg-type]
+    raw_delta = run.meta.get("max_delta_tau")
+    max_delta_tau = 10.0 if raw_delta is None else float(raw_delta)
+    fric = run.meta.get("friction")
     return JointImpedanceConfig(
         stiffness=kp,
         damping=kd,
         lower_joint_limits=lower,
         upper_joint_limits=upper,
         compensate_coriolis=bool(run.meta.get("compensate_coriolis", False)),
-        max_delta_tau=float(run.meta.get("max_delta_tau", 10.0)),
+        max_delta_tau=max_delta_tau,
+        friction_comp=fric if isinstance(fric, dict) else None,
     )
 
 
@@ -73,8 +77,11 @@ def evaluate_run_against_params(
     output_dir: str | Path,
     *,
     generate_plots: bool = False,
+    verify_reference: bool = False,
 ) -> dict[str, Any]:
     """Replay a Run against zero-delay bare-arm M0 and a saved calibration."""
+    from franka_twin.robot.ref_sync import align_and_verify_reference
+
     run = load_run(run_dir, strict=True)
     params = json.loads(Path(params_path).read_text(encoding="utf-8"))
     if not isinstance(params, dict):
@@ -83,6 +90,13 @@ def evaluate_run_against_params(
     robot = calibrated.robot_model
     if run.meta.get("robot_model", robot) != robot:
         raise ValueError("Run and calibration robot_model mismatch")
+
+    sync_info: dict[str, Any] | None = None
+    if verify_reference and not run.meta.get("reference_sync_verified", False):
+        run, sync_report = align_and_verify_reference(run, default_max_delta_tau=1.0)
+        sync_info = sync_report.to_dict()
+    elif isinstance(run.meta.get("reference_sync"), dict):
+        sync_info = dict(run.meta["reference_sync"])
 
     configs = {
         "Nominal": PlantConfig(robot_model=robot, friction_model="M0", delay_steps=0),
@@ -122,6 +136,8 @@ def evaluate_run_against_params(
         "dq_max_rad_s": run.arrays["dq"].max(axis=0).tolist(),
     }
     warnings = [*params.get("warnings", []), *clock.issues]
+    if sync_info is not None and not sync_info.get("verified", False):
+        warnings.append(f"Reference sync failed: {sync_info.get('reason', 'unverified')}")
     if run.meta.get("split") == "training":
         warnings.append(
             "Run is labeled training. Verify independence before treating it as held out."
@@ -138,7 +154,7 @@ def evaluate_run_against_params(
             warnings.append(f"{name} L2 rollout — {l2['full_failure_reason']}")
         if not scores["l3"]["scorable"]:
             warnings.append(f"{name} L3 unavailable — {scores['l3']['reason']}")
-    report = {
+    report: dict[str, Any] = {
         "run_dir": str(run_dir),
         "params_path": str(params_path),
         "robot_model": robot,
@@ -146,11 +162,14 @@ def evaluate_run_against_params(
         "delay_steps": calibrated.delay_steps,
         "command_lpf_cutoff_hz": calibrated.command_lpf_cutoff_hz,
         "payload_mass_kg": calibrated.payload.mass_kg if calibrated.payload else 0.0,
+        "reference_sync_verified": bool(run.meta.get("reference_sync_verified", False)),
         "coverage": coverage,
         "models": models,
         "warnings": warnings,
         "figures": figures,
     }
+    if sync_info is not None:
+        report["reference_sync"] = sync_info
     (out / "eval_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
     )
@@ -260,6 +279,17 @@ def render_eval_report_md(eval_report: dict[str, Any]) -> str:
             _number(c[k][j]) for k in ("q_min_rad", "q_max_rad", "dq_min_rad_s", "dq_max_rad_s")
         ]
         lines.append(f"| J{j + 1} | " + " | ".join(cells) + " |")
+    if isinstance(r.get("reference_sync"), dict):
+        rs = r["reference_sync"]
+        lines.extend(
+            [
+                "",
+                "## Reference sync",
+                "",
+                f"- Status · {'verified' if rs.get('verified') else 'unverified'} "
+                f"({rs.get('reason', '—')})",
+            ]
+        )
     lines.extend(_footer(r.get("warnings", []), r.get("figures", [])))
     return "\n".join(lines) + "\n"
 
