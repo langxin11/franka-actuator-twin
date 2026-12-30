@@ -26,10 +26,10 @@ flowchart TB
     M -->|"留出验证通过"| T["CalibratedFrankaRuntime<br/>负载、零偏与受限补偿"]
     T -.->|"下次会话重新核验"| G
 
-    classDef control fill:#e7f0fd,stroke:#36618c,color:#142e47
-    classDef record fill:#e6f5f0,stroke:#237861,color:#103d34
-    classDef offline fill:#f4effb,stroke:#7854a9,color:#35214e
-    classDef check fill:#fff2da,stroke:#a76c12,color:#583506
+    classDef control fill:#3b82f626,stroke:#3b82f6,stroke-width:1.5px
+    classDef record fill:#10b98126,stroke:#10b981,stroke-width:1.5px
+    classDef offline fill:#8b5cf626,stroke:#8b5cf6,stroke-width:1.5px
+    classDef check fill:#f59e0b26,stroke:#d97706,stroke-width:1.5px
     class P,H,F,R,S control
     class Q,B,D,C record
     class I,M,T offline

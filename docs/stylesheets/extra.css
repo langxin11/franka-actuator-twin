@@ -30,8 +30,10 @@
   overflow-x: auto;
 }
 
-.md-typeset .diagram-scroll .mermaid {
-  min-width: 50rem;
+@media screen and (max-width: 48rem) {
+  .md-typeset .diagram-scroll .mermaid {
+    min-width: 34rem;
+  }
 }
 
 .md-typeset p:has(> img[src*="assets/figures/"]) {
